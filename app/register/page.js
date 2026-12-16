@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -17,6 +17,7 @@ import {
     Loader2,
     Layers3,
 } from "lucide-react";
+import CopyrightYear from "@/components/CopyrightYear";
 
 export default function RegisterPage() {
     const router = useRouter();
@@ -282,7 +283,9 @@ export default function RegisterPage() {
                 </p>
 
                 <p className="text-center text-xs text-gray-400 mt-5">
-                    © {new Date().getFullYear()} LeadFlow. All rights reserved.
+                    © <Suspense fallback="2026">
+            <CopyrightYear />
+          </Suspense> LeadFlow. All rights reserved.
                 </p>
             </div>
         </main>

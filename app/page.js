@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 import { HeroDemo } from "@/components/landing/HeroDemo";
 import { AnimatedCounter } from "@/components/landing/AnimatedCounter";
+import { Suspense } from "react";
+import CopyrightYear from "@/components/CopyrightYear";
 
 /* ──────────────────────────────────────────────────────────────
    Landing page
@@ -762,7 +764,9 @@ function Footer() {
         </div>
 
         <div className="mt-12 flex flex-col items-center justify-between gap-4 border-t border-slate-200 pt-8 text-xs text-slate-500 sm:flex-row">
-          <p>© {new Date().getFullYear()} Pipeline. All rights reserved.</p>
+          <p>© <Suspense fallback="2026">
+            <CopyrightYear />
+          </Suspense> Pipeline. All rights reserved.</p>
           <p>Built for teams that ship.</p>
         </div>
       </div>
