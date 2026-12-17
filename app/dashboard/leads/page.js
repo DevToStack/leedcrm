@@ -17,6 +17,7 @@ import {
     ChevronRight,
     ChevronsLeft,
     ChevronsRight,
+    Upload,
 } from "lucide-react";
 
 import { getCurrentUser } from "@/lib/auth";
@@ -212,12 +213,20 @@ export default async function LeadsPage({ searchParams }) {
                 title="Leads"
                 description={`${totalCount} lead${totalCount === 1 ? "" : "s"} in your workspace`}
                 action={
-                    <Link
-                        href="/dashboard/leads/new"
-                        className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 hover:shadow-md active:scale-[0.98]"
-                    >
-                        <Plus className="h-4 w-4" /> New lead
-                    </Link>
+                    <div className="flex items-center gap-2">
+                        <Link
+                            href="/dashboard/leads/import"
+                            className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 shadow-sm transition-all hover:bg-slate-50 active:scale-[0.98]"
+                        >
+                            <Upload className="h-4 w-4" /> Import
+                        </Link>
+                        <Link
+                            href="/dashboard/leads/new"
+                            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 hover:shadow-md active:scale-[0.98]"
+                        >
+                            <Plus className="h-4 w-4" /> New lead
+                        </Link>
+                    </div>
                 }
             />
 
