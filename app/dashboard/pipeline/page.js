@@ -19,9 +19,6 @@ import {
     Layers,
 } from "lucide-react";
 
-/* ──────────────────────────────────────────────────────────────
-   Meta
-   ────────────────────────────────────────────────────────────── */
 const PRIORITY_DOT = {
     low: "bg-slate-300",
     medium: "bg-amber-500",
@@ -40,9 +37,8 @@ function safeColor(c, fallback = "#6366f1") {
     return /^#[0-9A-Fa-f]{6}$/.test(c || "") ? c : fallback;
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Page
-   ────────────────────────────────────────────────────────────── */
+const SCOPE_VALUES = ["all", "mine", "created", "assigned"];
+
 export default function PipelineBoardPage() {
     const [pipelines, setPipelines] = useState([]);
     const [pipelineId, setPipelineId] = useState(null);
@@ -55,6 +51,37 @@ export default function PipelineBoardPage() {
     const [error, setError] = useState("");
     const [dragging, setDragging] = useState(null);
     const [dragOver, setDragOver] = useState(null);
+
+    // ── Scope ──
+    const [isPrivileged, setIsPrivileged] = useState(false);
+    const [scope, setScope] = useState("mine");
+    const [scopeReady, setScopeReady] = useState(false);
+
+    /* ── 0. Load current user's role, decide default scope ── */
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch("/api/auth/me", { cache: "no-store" });
+                const data = await res.json();
+                const user = data?.user;
+                const privileged =
+                    user?.role === "admin" ||
+                    user?.role === "owner" ||
+                    user?.permissions?.includes?.("leads.view_all");
+                if (cancelled) return;
+                setIsPrivileged(Boolean(privileged));
+                setScope(privileged ? "all" : "mine");
+            } catch {
+                if (!cancelled) setScope("mine");
+            } finally {
+                if (!cancelled) setScopeReady(true);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     /* ── 1. Load the list of pipelines once, then select the default ── */
     useEffect(() => {
@@ -78,9 +105,9 @@ export default function PipelineBoardPage() {
         };
     }, []);
 
-    /* ── 2. Whenever pipelineId changes, load its stages + leads ── */
+    /* ── 2. Whenever pipelineId or scope changes, load stages + leads ── */
     const load = useCallback(async () => {
-        if (!pipelineId) {
+        if (!pipelineId || !scopeReady) {
             setStages([]);
             setLeads([]);
             setLoading(false);
@@ -89,11 +116,14 @@ export default function PipelineBoardPage() {
         try {
             setLoading(true);
             setError("");
+            const qs = new URLSearchParams({
+                pipeline_id: String(pipelineId),
+                pageSize: "100",
+                scope,
+            });
             const [stagesRes, leadsRes] = await Promise.all([
                 fetch(`/api/pipelines/${pipelineId}/stages`, { cache: "no-store" }),
-                fetch(`/api/leads?pipeline_id=${pipelineId}&pageSize=100`, {
-                    cache: "no-store",
-                }),
+                fetch(`/api/leads?${qs.toString()}`, { cache: "no-store" }),
             ]);
             const [stagesData, leadsData] = await Promise.all([
                 stagesRes.json(),
@@ -109,7 +139,7 @@ export default function PipelineBoardPage() {
         } finally {
             setLoading(false);
         }
-    }, [pipelineId]);
+    }, [pipelineId, scope, scopeReady]);
 
     useEffect(() => {
         load();
@@ -143,7 +173,6 @@ export default function PipelineBoardPage() {
     }
 
     async function moveLead(leadId, newStageKey) {
-        // Optimistic
         setLeads((prev) =>
             prev.map((l) =>
                 l.id === leadId ? { ...l, stage_key: newStageKey } : l
@@ -159,7 +188,7 @@ export default function PipelineBoardPage() {
             if (!json.success) throw new Error(json.message || "Failed to move");
         } catch (e) {
             alert(e.message || "Failed to move lead");
-            await load(); // rollback
+            await load();
         }
     }
 
@@ -195,6 +224,13 @@ export default function PipelineBoardPage() {
 
     const hasStages = orderedStages.length > 0;
     const currentPipeline = pipelines.find((p) => p.id === pipelineId) || null;
+
+    const scopePills = [
+        ...(isPrivileged ? [{ key: "all", label: "All leads" }] : []),
+        { key: "mine", label: "My leads" },
+        { key: "created", label: "Created by me" },
+        { key: "assigned", label: "Assigned to me" },
+    ];
 
     return (
         <div className="space-y-6">
@@ -264,7 +300,6 @@ export default function PipelineBoardPage() {
                         </div>
                     </div>
 
-                    {/* Dropdown */}
                     <div className="relative">
                         <button
                             onClick={() => setPipelineMenuOpen((v) => !v)}
@@ -274,8 +309,7 @@ export default function PipelineBoardPage() {
                                 {currentPipeline?.name || "Select pipeline"}
                             </span>
                             <ChevronDown
-                                className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${pipelineMenuOpen ? "rotate-180" : ""
-                                    }`}
+                                className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${pipelineMenuOpen ? "rotate-180" : ""}`}
                             />
                         </button>
 
@@ -330,6 +364,32 @@ export default function PipelineBoardPage() {
                             </>
                         )}
                     </div>
+                </div>
+            </section>
+
+            {/* ── Scope pills ── */}
+            <section className="rounded-2xl border border-slate-200/70 bg-white p-3 shadow-[0_1px_0_0_rgba(15,23,42,0.03)]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        View
+                    </span>
+                    {scopePills.map((p) => {
+                        const active = scope === p.key;
+                        return (
+                            <button
+                                key={p.key}
+                                type="button"
+                                onClick={() => setScope(p.key)}
+                                disabled={loading}
+                                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${active
+                                    ? "bg-slate-900 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                    } disabled:opacity-50`}
+                            >
+                                {p.label}
+                            </button>
+                        );
+                    })}
                 </div>
             </section>
 
@@ -400,7 +460,6 @@ export default function PipelineBoardPage() {
                                         }
                                     `}
                                 >
-                                    {/* Column header */}
                                     <div className="flex items-center justify-between px-4 pt-4 pb-3">
                                         <div className="flex items-center gap-2">
                                             <span
@@ -419,7 +478,6 @@ export default function PipelineBoardPage() {
                                         </span>
                                     </div>
 
-                                    {/* Cards */}
                                     <div className="flex-1 space-y-2 px-3 pb-3">
                                         {columnLeads.map((l) => (
                                             <LeadCard
@@ -451,9 +509,6 @@ export default function PipelineBoardPage() {
     );
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Stage rail
-   ────────────────────────────────────────────────────────────── */
 function StageRail({ stages, grouped, totalLeads }) {
     return (
         <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
@@ -521,9 +576,6 @@ function StageRail({ stages, grouped, totalLeads }) {
     );
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Lead card
-   ────────────────────────────────────────────────────────────── */
 function LeadCard({ lead, stages, dragging, onDragStart, onDragEnd, onMove }) {
     const initials =
         `${lead.first_name?.[0] || ""}${lead.last_name?.[0] || ""}`.toUpperCase() ||
@@ -583,7 +635,6 @@ function LeadCard({ lead, stages, dragging, onDragStart, onDragEnd, onMove }) {
                 </div>
             )}
 
-            {/* Mobile fallback */}
             <select
                 value={(lead.stage_key || "").toLowerCase()}
                 onChange={(e) => onMove(lead.id, e.target.value)}
@@ -601,9 +652,6 @@ function LeadCard({ lead, stages, dragging, onDragStart, onDragEnd, onMove }) {
     );
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Stats / empty / skeleton
-   ────────────────────────────────────────────────────────────── */
 const ACCENTS = {
     indigo: { bg: "bg-indigo-50", icon: "text-indigo-600", ring: "ring-indigo-100" },
     violet: { bg: "bg-violet-50", icon: "text-violet-600", ring: "ring-violet-100" },

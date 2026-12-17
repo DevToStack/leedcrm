@@ -47,6 +47,7 @@ function formatJoined(date) {
 export default function TeamPage() {
     const [members, setMembers] = useState([]);
     const [me, setMe] = useState(null);
+    const [meLoaded, setMeLoaded] = useState(false);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
@@ -70,10 +71,13 @@ export default function TeamPage() {
             if (!usersData.success) throw new Error("Failed to load team");
             setMembers(usersData.users || []);
             setMe(meData.success ? meData.user : null);
+            setMeLoaded(true);          // ← NEW
         } catch (e) {
             setError(e.message || "Failed to load team");
         } finally {
             setLoading(false);
+            setMeLoaded(true);          // ← also set on error so the banner
+            //   doesn't stay hidden forever
         }
     }, []);
 
@@ -184,8 +188,8 @@ export default function TeamPage() {
         }
     }
 
-    /* ── Permissions per row ── */
     function canEditRow(member) {
+        if (!me) return false;
         if (!canManage) return false;
         if (member.id === me.id) return false;
         if (isAdmin && member.role === "owner") return false;
@@ -194,6 +198,7 @@ export default function TeamPage() {
     }
 
     function canDeleteRow(member) {
+        if (!me) return false;
         if (!isOwner) return false;
         if (member.id === me.id) return false;
         return true;
@@ -215,7 +220,7 @@ export default function TeamPage() {
                             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
                             <span className="hidden sm:inline">Refresh</span>
                         </button>
-                        {canManage && (
+                        {meLoaded && canManage && (
                             <button
                                 onClick={() => setShowInvite(true)}
                                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98]"
@@ -236,7 +241,7 @@ export default function TeamPage() {
                 </div>
             )}
 
-            {!canManage && (
+            {meLoaded && !canManage && (
                 <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
                     <AlertTriangle className="h-4 w-4 shrink-0" />
                     You have read-only access to the team. Contact an owner or admin to make changes.
@@ -289,7 +294,9 @@ export default function TeamPage() {
                                     <th className="px-5 py-3">Role</th>
                                     <th className="px-5 py-3">Status</th>
                                     <th className="px-5 py-3">Joined</th>
-                                    {canManage && <th className="px-5 py-3 text-right">Actions</th>}
+                                            {meLoaded && canManage && (
+                                                <th className="px-5 py-3 text-right">Actions</th>
+                                            )}
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
@@ -373,7 +380,7 @@ export default function TeamPage() {
                                                     {formatJoined(m.created_at)}
                                                 </span>
                                             </td>
-                                            {canManage && (
+                                            {meLoaded && canManage && (
                                                 <td className="px-5 py-3 text-right">
                                                     {busy ? (
                                                         <Loader2 className="ml-auto h-4 w-4 animate-spin text-slate-400" />

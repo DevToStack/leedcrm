@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import PageHeader from "@/components/PageHeader";
@@ -20,6 +20,9 @@ import {
     X,
     AlertCircle,
     Check,
+    GitBranch,
+    UserCircle2,
+    ChevronDown,
 } from "lucide-react";
 
 const PRIORITIES = [
@@ -54,11 +57,58 @@ export default function NewLeadPage() {
         priority: "medium",
         value: "",
         notes: "",
+        pipeline_id: "",
+        assigned_to: "",
     });
     const [error, setError] = useState("");
     const [saving, setSaving] = useState(false);
 
+    // ── Pipelines ──
+    const [pipelines, setPipelines] = useState([]);
+    const [loadingPipelines, setLoadingPipelines] = useState(true);
+
+    // ── Assignable users (only for admins/owners) ──
+    const [users, setUsers] = useState([]);
+    const [canAssign, setCanAssign] = useState(false);
+    const [loadingUsers, setLoadingUsers] = useState(true);
+
     const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+
+    // Load pipelines on mount
+    useEffect(() => {
+        (async () => {
+            try {
+                const res = await fetch("/api/pipelines");
+                const data = await res.json();
+                const list = data.pipelines || data || [];
+                setPipelines(list);
+                if (list.length > 0) {
+                    setForm((f) => ({ ...f, pipeline_id: String(list[0].id) }));
+                }
+            } catch {
+                // ignore — error surfaced on submit
+            } finally {
+                setLoadingPipelines(false);
+            }
+        })();
+    }, []);
+
+    // Load assignable users (only if admin/owner)
+    useEffect(() => {
+        (async () => {
+            try {
+                const res = await fetch("/api/users/assignable");
+                if (!res.ok) return;
+                const data = await res.json();
+                setUsers(data.users || []);
+                setCanAssign(Boolean(data.canAssign));
+            } catch {
+                // ignore
+            } finally {
+                setLoadingUsers(false);
+            }
+        })();
+    }, []);
 
     const canSubmit = useMemo(() => {
         return (
@@ -76,6 +126,10 @@ export default function NewLeadPage() {
             setError("At least a name or email is required.");
             return;
         }
+        if (!form.pipeline_id) {
+            setError("Please select a pipeline.");
+            return;
+        }
         if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
             setError("Please enter a valid email address.");
             return;
@@ -89,6 +143,8 @@ export default function NewLeadPage() {
                 body: JSON.stringify({
                     ...form,
                     value: Number(form.value) || 0,
+                    pipeline_id: Number(form.pipeline_id),
+                    assigned_to: form.assigned_to || null,
                 }),
             });
             const data = await res.json();
@@ -217,6 +273,61 @@ export default function NewLeadPage() {
                             accent="emerald"
                         >
                             <div className="grid gap-4 sm:grid-cols-2">
+                                {/* Pipeline */}
+                                <div className="sm:col-span-2">
+                                    <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                        Pipeline
+                                    </label>
+                                    <div className="relative">
+                                        <GitBranch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                        <select
+                                            value={form.pipeline_id}
+                                            onChange={set("pipeline_id")}
+                                            disabled={loadingPipelines}
+                                            className="h-10 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/60 pl-9 pr-8 text-sm text-slate-700 outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 disabled:opacity-60"
+                                        >
+                                            {loadingPipelines ? (
+                                                <option value="">Loading pipelines…</option>
+                                            ) : pipelines.length === 0 ? (
+                                                <option value="">No pipelines available</option>
+                                            ) : (
+                                                pipelines.map((p) => (
+                                                    <option key={p.id} value={String(p.id)}>
+                                                        {p.name}
+                                                    </option>
+                                                ))
+                                            )}
+                                        </select>
+                                        <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                    </div>
+                                </div>
+
+                                {/* Assign to — only for admins/owners */}
+                                {canAssign && (
+                                    <div className="sm:col-span-2">
+                                        <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                            Assign to
+                                        </label>
+                                        <div className="relative">
+                                            <UserCircle2 className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                            <select
+                                                value={form.assigned_to}
+                                                onChange={set("assigned_to")}
+                                                disabled={loadingUsers}
+                                                className="h-10 w-full appearance-none rounded-lg border border-slate-200 bg-slate-50/60 pl-9 pr-8 text-sm text-slate-700 outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10 disabled:opacity-60"
+                                            >
+                                                <option value="">Unassigned</option>
+                                                {users.map((u) => (
+                                                    <option key={u.id} value={String(u.id)}>
+                                                        {u.name}
+                                                    </option>
+                                                ))}
+                                            </select>
+                                            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div>
                                     <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                                         Source
@@ -272,8 +383,8 @@ export default function NewLeadPage() {
                                                         setForm({ ...form, priority: p.key })
                                                     }
                                                     className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium transition-all ${active
-                                                            ? "border-slate-900 bg-slate-900 text-white shadow-sm"
-                                                            : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                                                        ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                                                        : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
                                                         }`}
                                                 >
                                                     <span

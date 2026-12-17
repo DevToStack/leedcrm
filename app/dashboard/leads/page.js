@@ -19,6 +19,8 @@ import {
     ChevronsRight,
 } from "lucide-react";
 
+import { getCurrentUser } from "@/lib/auth";
+
 const STATUSES = ["new", "contacted", "qualified", "proposal", "won", "lost"];
 
 const STATUS_META = {
@@ -38,7 +40,9 @@ const PRIORITY_META = {
 
 const PAGE_SIZES = [10, 20, 50, 100];
 
-async function fetchLeads({ status, q, tagId, page, pageSize }) {
+const SCOPE_VALUES = ["all", "mine", "created", "assigned"];
+
+async function fetchLeads({ status, q, tagId, page, pageSize, scope }) {
     const h = await headers();
     const host = h.get("host");
     const proto = h.get("x-forwarded-proto") || "http";
@@ -50,6 +54,7 @@ async function fetchLeads({ status, q, tagId, page, pageSize }) {
     if (tagId) url.searchParams.set("tag_id", tagId);
     if (page) url.searchParams.set("page", String(page));
     if (pageSize) url.searchParams.set("pageSize", String(pageSize));
+    if (scope) url.searchParams.set("scope", scope);
 
     const cookie = h.get("cookie") || "";
 
@@ -77,23 +82,22 @@ async function fetchAllTags() {
     return res.json();
 }
 
-async function fetchCounts() {
-    // Fetch a lightweight "all leads" call just for the status counts.
-    // With pageSize=1 we get the total, but for per-status counts we need
-    // the full list. If you have many leads, consider a dedicated
-    // /api/leads/counts endpoint — for now we use a big pageSize to get all.
+async function fetchCounts({ q, tagId, scope } = {}) {
     const h = await headers();
     const host = h.get("host");
     const proto = h.get("x-forwarded-proto") || "http";
     const cookie = h.get("cookie") || "";
-    const res = await fetch(
-        `${proto}://${host}/api/leads?pageSize=100&page=1`,
-        {
-            headers: { cookie },
-            cache: "no-store",
-        }
-    );
-    if (!res.ok) return { leads: [], total: 0 };
+
+    const url = new URL("/api/leads/counts", `${proto}://${host}`);
+    if (q) url.searchParams.set("q", q);
+    if (tagId) url.searchParams.set("tag_id", tagId);
+    if (scope) url.searchParams.set("scope", scope);
+
+    const res = await fetch(url, {
+        headers: { cookie },
+        cache: "no-store",
+    });
+    if (!res.ok) return { counts: {}, total: 0 };
     return res.json();
 }
 
@@ -104,7 +108,28 @@ export default async function LeadsPage({ searchParams }) {
         tag_id = "",
         page = "1",
         pageSize = "20",
+        scope: scopeParam = "",
     } = await searchParams;
+
+    // ── Who is this? ──
+    const user = await getCurrentUser();
+    const isPrivileged =
+        user?.role === "admin" ||
+        user?.role === "owner" ||
+        user?.permissions?.includes?.("leads.view_all");
+
+    // ── Resolve scope ──
+    //   "all"      → every lead in the tenant (privileged only)
+    //   "mine"     → created_by = me OR assigned_to = me
+    //   "created"  → created_by = me
+    //   "assigned" → assigned_to = me
+    // Default: privileged → "all", otherwise → "mine"
+    let scope;
+    if (scopeParam && SCOPE_VALUES.includes(scopeParam)) {
+        scope = scopeParam === "all" && !isPrivileged ? "mine" : scopeParam;
+    } else {
+        scope = isPrivileged ? "all" : "mine";
+    }
 
     const currentPage = Math.max(1, Number(page) || 1);
     const currentSize = PAGE_SIZES.includes(Number(pageSize))
@@ -118,22 +143,20 @@ export default async function LeadsPage({ searchParams }) {
             tagId: tag_id,
             page: currentPage,
             pageSize: currentSize,
+            scope,
         }),
-        fetchCounts(),
+        fetchCounts({ q, tagId: tag_id, scope }),   // ← pass q + tagId + scope
         fetchAllTags(),
-    ]);
+        ]);
 
     const leads = filtered.leads || [];
     const total = Number(filtered.total) || 0;
     const totalPages = Number(filtered.totalPages) || 1;
     const safePage = Math.min(currentPage, totalPages);
 
-    const allLeads = countsData.leads || [];
-    const counts = {};
-    for (const l of allLeads) {
-        counts[l.status] = (counts[l.status] || 0) + 1;
-    }
-    const totalCount = Number(countsData.total) || allLeads.length;
+    const counts = countsData.counts || {};
+    const totalCount = Number(countsData.total) || 0;
+
     const allTags = tagsData.tags || [];
     const hasFilters = Boolean(status || q || tag_id);
 
@@ -146,6 +169,7 @@ export default async function LeadsPage({ searchParams }) {
             tag_id,
             page: currentPage,
             pageSize: currentSize,
+            scope,
             ...overrides,
         };
         for (const [k, v] of Object.entries(merged)) {
@@ -153,6 +177,9 @@ export default async function LeadsPage({ searchParams }) {
                 sp.set(k, v);
             }
         }
+        // Strip scope for non-privileged users (always "mine")
+        if (!isPrivileged) sp.delete("scope");
+        else if (!merged.scope) sp.delete("scope");
         const s = sp.toString();
         return `/dashboard/leads${s ? `?${s}` : ""}`;
     };
@@ -166,6 +193,17 @@ export default async function LeadsPage({ searchParams }) {
 
     // Page numbers to show
     const pageNumbers = buildPageNumbers(safePage, totalPages);
+
+    // Scope pills — all shown to privileged users, only the 3 non-"all"
+    // pills shown to agents.
+    const scopePills = [
+        ...(isPrivileged
+            ? [{ key: "all", label: "All leads" }]
+            : []),
+        { key: "mine", label: "My leads" },
+        { key: "created", label: "Created by me" },
+        { key: "assigned", label: "Assigned to me" },
+    ];
 
     return (
         <div className="space-y-6">
@@ -211,12 +249,12 @@ export default async function LeadsPage({ searchParams }) {
                         ))}
                     </select>
 
-                    {/* Preserve tag filter across form submissions */}
                     {tag_id && <input type="hidden" name="tag_id" value={tag_id} />}
-                    {/* Reset to page 1 on new search */}
                     <input type="hidden" name="page" value="1" />
-                    {/* Preserve page size */}
                     <input type="hidden" name="pageSize" value={currentSize} />
+                    {isPrivileged && (
+                        <input type="hidden" name="scope" value={scope} />
+                    )}
 
                     <div className="flex items-center gap-2">
                         <button
@@ -241,8 +279,8 @@ export default async function LeadsPage({ searchParams }) {
                     <Link
                         href={buildFilterHref({ status: "" })}
                         className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${!status
-                                ? "bg-slate-900 text-white"
-                                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            ? "bg-slate-900 text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                             }`}
                     >
                         All
@@ -261,8 +299,8 @@ export default async function LeadsPage({ searchParams }) {
                                 key={s}
                                 href={buildFilterHref({ status: s })}
                                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${active
-                                        ? "bg-slate-900 text-white"
-                                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                    ? "bg-slate-900 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                                     }`}
                             >
                                 <span className={`h-1.5 w-1.5 rounded-full ${m.dot}`} />
@@ -294,8 +332,8 @@ export default async function LeadsPage({ searchParams }) {
                                         tag_id: active ? "" : String(tag.id),
                                     })}
                                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-all ${active
-                                            ? "bg-slate-900 text-white"
-                                            : "bg-slate-50 text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-100"
+                                        ? "bg-slate-900 text-white"
+                                        : "bg-slate-50 text-slate-600 ring-1 ring-inset ring-slate-200 hover:bg-slate-100"
                                         }`}
                                 >
                                     <span
@@ -308,6 +346,28 @@ export default async function LeadsPage({ searchParams }) {
                         })}
                     </div>
                 )}
+
+                {/* Scope pills */}
+                <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
+                    <span className="mr-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        View
+                    </span>
+                    {scopePills.map((p) => {
+                        const active = scope === p.key;
+                        return (
+                            <Link
+                                key={p.key}
+                                href={buildFilterHref({ scope: p.key })}
+                                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${active
+                                    ? "bg-slate-900 text-white"
+                                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                    }`}
+                            >
+                                {p.label}
+                            </Link>
+                        );
+                    })}
+                </div>
             </form>
 
             {/* Table card */}
@@ -337,7 +397,8 @@ export default async function LeadsPage({ searchParams }) {
                                             `${l.first_name?.[0] || ""}${l.last_name?.[0] || ""}`.toUpperCase() ||
                                             "?";
                                         const prio = PRIORITY_META[l.priority] || PRIORITY_META.medium;
-                                        const sm = STATUS_META[l.status] || STATUS_META.new;
+                                        const stageKey = (l.stage_key || l.status || "new").toLowerCase();
+                                        const sm = STATUS_META[stageKey] || STATUS_META.new;
 
                                         return (
                                             <tr
@@ -482,7 +543,6 @@ export default async function LeadsPage({ searchParams }) {
                             </table>
                         </div>
 
-                        {/* ── Pagination footer ── */}
                         <PaginationFooter
                             page={safePage}
                             pageSize={currentSize}
@@ -515,7 +575,6 @@ function PaginationFooter({
 }) {
     return (
         <div className="flex flex-col gap-3 border-t border-slate-100 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-            {/* Left — item counter + page size */}
             <div className="flex items-center gap-3 text-xs text-slate-500">
                 <span>
                     Showing{" "}
@@ -538,8 +597,8 @@ function PaginationFooter({
                                     key={size}
                                     href={buildHref({ pageSize: size, page: 1 })}
                                     className={`inline-flex h-7 min-w-[32px] items-center justify-center rounded-md px-2 text-xs font-medium transition-colors ${active
-                                            ? "bg-slate-900 text-white"
-                                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                        ? "bg-slate-900 text-white"
+                                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                                         }`}
                                 >
                                     {size}
@@ -550,7 +609,6 @@ function PaginationFooter({
                 </div>
             </div>
 
-            {/* Right — navigation */}
             <div className="flex items-center justify-center gap-1">
                 <NavButton
                     href={buildHref({ page: 1 })}
@@ -565,7 +623,6 @@ function PaginationFooter({
                     icon={ChevronLeft}
                 />
 
-                {/* Page number buttons */}
                 <div className="flex items-center gap-1">
                     {pageNumbers.map((p, idx) => {
                         if (p === "…") {
@@ -585,8 +642,8 @@ function PaginationFooter({
                                 href={buildHref({ page: p })}
                                 aria-current={active ? "page" : undefined}
                                 className={`inline-flex h-8 min-w-[32px] items-center justify-center rounded-md px-2 text-xs font-medium transition-colors ${active
-                                        ? "bg-slate-900 text-white shadow-sm"
-                                        : "text-slate-600 hover:bg-slate-100"
+                                    ? "bg-slate-900 text-white shadow-sm"
+                                    : "text-slate-600 hover:bg-slate-100"
                                     }`}
                             >
                                 {p}
@@ -635,9 +692,6 @@ function NavButton({ href, disabled, label, icon: Icon }) {
     );
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Page number builder — 1 … 4 5 [6] 7 8 … 20
-   ────────────────────────────────────────────────────────────── */
 function buildPageNumbers(current, total) {
     if (total <= 7) {
         return Array.from({ length: total }, (_, i) => i + 1);
@@ -648,17 +702,14 @@ function buildPageNumbers(current, total) {
     const showRight = current < total - 3;
 
     if (!showLeft) {
-        // Near start: 1 2 3 4 5 … total
         for (let i = 1; i <= 5; i++) pages.push(i);
         pages.push("…");
         pages.push(total);
     } else if (!showRight) {
-        // Near end: 1 … total-4 total-3 total-2 total-1 total
         pages.push(1);
         pages.push("…");
         for (let i = total - 4; i <= total; i++) pages.push(i);
     } else {
-        // Middle: 1 … current-1 current current+1 … total
         pages.push(1);
         pages.push("…");
         pages.push(current - 1);
@@ -671,9 +722,6 @@ function buildPageNumbers(current, total) {
     return pages;
 }
 
-/* ──────────────────────────────────────────────────────────────
-   Empty state
-   ────────────────────────────────────────────────────────────── */
 function EmptyState({ hasFilters, q, status, tagId }) {
     if (hasFilters) {
         return (

@@ -18,6 +18,11 @@ import {
     RefreshCw,
     X,
     Calendar,
+    KeyRound,
+    Eye,
+    EyeOff,
+    CheckCircle2,
+    AlertCircle,
 } from "lucide-react";
 
 const ROLE_META = {
@@ -76,6 +81,19 @@ export default function SettingsPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
+    // ── Change password modal ──
+    const [showPw, setShowPw] = useState(false);
+    const [pwForm, setPwForm] = useState({
+        current: "",
+        next: "",
+        confirm: "",
+    });
+    const [pwError, setPwError] = useState("");
+    const [pwSuccess, setPwSuccess] = useState("");
+    const [pwSaving, setPwSaving] = useState(false);
+    const [showCurrent, setShowCurrent] = useState(false);
+    const [showNext, setShowNext] = useState(false);
+
     const load = useCallback(async () => {
         try {
             setLoading(true);
@@ -94,6 +112,69 @@ export default function SettingsPage() {
     useEffect(() => {
         load();
     }, [load]);
+
+    const openPw = () => {
+        setPwForm({ current: "", next: "", confirm: "" });
+        setPwError("");
+        setPwSuccess("");
+        setShowCurrent(false);
+        setShowNext(false);
+        setShowPw(true);
+    };
+
+    const closePw = () => {
+        if (pwSaving) return;
+        setShowPw(false);
+    };
+
+    const submitPw = async (e) => {
+        e.preventDefault();
+        setPwError("");
+        setPwSuccess("");
+
+        if (!pwForm.current || !pwForm.next) {
+            setPwError("Please fill in all fields.");
+            return;
+        }
+        if (pwForm.next.length < 8) {
+            setPwError("New password must be at least 8 characters.");
+            return;
+        }
+        if (pwForm.next !== pwForm.confirm) {
+            setPwError("New passwords do not match.");
+            return;
+        }
+        if (pwForm.next === pwForm.current) {
+            setPwError("New password must be different from the current one.");
+            return;
+        }
+
+        setPwSaving(true);
+        try {
+            const res = await fetch("/api/auth/change-password", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    current_password: pwForm.current,
+                    new_password: pwForm.next,
+                }),
+            });
+            const data = await res.json();
+            if (!data.success) {
+                throw new Error(data.message || "Failed to change password");
+            }
+            setPwSuccess("Password updated successfully.");
+            setPwForm({ current: "", next: "", confirm: "" });
+            setTimeout(() => {
+                setShowPw(false);
+                setPwSuccess("");
+            }, 1200);
+        } catch (e) {
+            setPwError(e.message || "Something went wrong");
+        } finally {
+            setPwSaving(false);
+        }
+    };
 
     if (loading && !me) return <SettingsSkeleton />;
 
@@ -285,6 +366,30 @@ export default function SettingsPage() {
                             icon={Shield}
                         />
                     </dl>
+
+                    {/* Change password */}
+                    <div className="mt-5 border-t border-slate-100 pt-4">
+                        <button
+                            type="button"
+                            onClick={openPw}
+                            className="group flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-left transition-colors hover:border-slate-300 hover:bg-slate-50"
+                        >
+                            <span className="flex items-center gap-2.5">
+                                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-50 ring-1 ring-amber-100">
+                                    <KeyRound className="h-3.5 w-3.5 text-amber-600" />
+                                </span>
+                                <span>
+                                    <span className="block text-xs font-semibold text-slate-900">
+                                        Change password
+                                    </span>
+                                    <span className="block text-[11px] text-slate-500">
+                                        Update your account password
+                                    </span>
+                                </span>
+                            </span>
+                            <ChevronRight className="h-4 w-4 text-slate-300 transition-transform group-hover:translate-x-0.5 group-hover:text-slate-500" />
+                        </button>
+                    </div>
                 </section>
 
                 {/* Business Profile */}
@@ -380,12 +485,120 @@ export default function SettingsPage() {
             <p className="text-center text-xs text-slate-400">
                 Need to change something you can&apos;t see here? Contact your workspace owner.
             </p>
+
+            {/* ── Change password modal ─────────────────────── */}
+            {showPw && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center p-4"
+                    role="dialog"
+                    aria-modal="true"
+                >
+                    <div
+                        className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
+                        onClick={closePw}
+                    />
+                    <div className="relative w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                        <div className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
+                            <div className="flex items-center gap-2.5">
+                                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 ring-1 ring-amber-100">
+                                    <KeyRound className="h-4 w-4 text-amber-600" />
+                                </span>
+                                <div>
+                                    <h3 className="text-sm font-semibold text-slate-900">
+                                        Change password
+                                    </h3>
+                                    <p className="text-xs text-slate-500">
+                                        Enter your current password and choose a new one.
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={closePw}
+                                disabled={pwSaving}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
+                                aria-label="Close"
+                            >
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+
+                        <form onSubmit={submitPw} className="space-y-4 px-5 py-4">
+                            {pwError && (
+                                <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                                    {pwError}
+                                </div>
+                            )}
+                            {pwSuccess && (
+                                <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                                    {pwSuccess}
+                                </div>
+                            )}
+
+                            <PwField
+                                label="Current password"
+                                value={pwForm.current}
+                                onChange={(v) =>
+                                    setPwForm({ ...pwForm, current: v })
+                                }
+                                show={showCurrent}
+                                onToggle={() => setShowCurrent((v) => !v)}
+                                autoComplete="current-password"
+                            />
+
+                            <PwField
+                                label="New password"
+                                value={pwForm.next}
+                                onChange={(v) => setPwForm({ ...pwForm, next: v })}
+                                show={showNext}
+                                onToggle={() => setShowNext((v) => !v)}
+                                autoComplete="new-password"
+                                hint="At least 8 characters"
+                            />
+
+                            <PwField
+                                label="Confirm new password"
+                                value={pwForm.confirm}
+                                onChange={(v) =>
+                                    setPwForm({ ...pwForm, confirm: v })
+                                }
+                                show={showNext}
+                                onToggle={() => setShowNext((v) => !v)}
+                                autoComplete="new-password"
+                            />
+
+                            <div className="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
+                                <button
+                                    type="button"
+                                    onClick={closePw}
+                                    disabled={pwSaving}
+                                    className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={pwSaving}
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-50"
+                                >
+                                    {pwSaving && (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                    )}
+                                    Update password
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
 
 /* ──────────────────────────────────────────────────────────────
-   Field + StatBlock + Skeleton
+   Field + StatBlock + PwField + Skeleton
    ────────────────────────────────────────────────────────────── */
 function Field({ label, value, icon: Icon }) {
     return (
@@ -417,6 +630,48 @@ function StatBlock({ label, value, icon: Icon, tone }) {
             <p className="mt-2 truncate text-sm font-semibold text-slate-900">
                 {value}
             </p>
+        </div>
+    );
+}
+
+function PwField({
+    label,
+    value,
+    onChange,
+    show,
+    onToggle,
+    autoComplete,
+    hint,
+}) {
+    return (
+        <div>
+            <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {label}
+            </label>
+            <div className="relative">
+                <input
+                    type={show ? "text" : "password"}
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                    autoComplete={autoComplete}
+                    className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50/60 pl-3 pr-10 text-sm text-slate-700 placeholder:text-slate-400 outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+                />
+                <button
+                    type="button"
+                    onClick={onToggle}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                    aria-label={show ? "Hide password" : "Show password"}
+                >
+                    {show ? (
+                        <EyeOff className="h-4 w-4" />
+                    ) : (
+                        <Eye className="h-4 w-4" />
+                    )}
+                </button>
+            </div>
+            {hint && (
+                <p className="mt-1 text-[11px] text-slate-400">{hint}</p>
+            )}
         </div>
     );
 }

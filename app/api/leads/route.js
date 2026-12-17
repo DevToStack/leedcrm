@@ -1,7 +1,16 @@
+// app/api/leads/route.js
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCanAddLead } from "@/lib/plan-limits";
+
+function canViewAllLeads(user) {
+    return (
+        user?.role === "admin" ||
+        user?.role === "owner" ||
+        user?.permissions?.includes?.("leads.view_all")
+    );
+}
 
 export async function GET(request) {
     const user = await getCurrentUser();
@@ -12,15 +21,32 @@ export async function GET(request) {
     // ── Filters ──
     const pipelineId = Number(searchParams.get("pipeline_id"));
     const stageKey = searchParams.get("stage_key");
-    const status = searchParams.get("status");          // legacy fallback
+    const status = searchParams.get("status");
     const assigned = searchParams.get("assigned_to");
     const q = searchParams.get("q");
     const tagId = searchParams.get("tag_id");
 
+    // ── Scope ──
+    // "all"      → every lead in the tenant (privileged only)
+    // "created"  → created_by = me
+    // "assigned" → assigned_to = me
+    // "mine"     → created_by = me OR assigned_to = me
+    // Default: privileged → "all", otherwise → "mine"
+    const isPrivileged = canViewAllLeads(user);
+    const scopeParam = searchParams.get("scope");
+    const VALID = ["all", "created", "assigned", "mine"];
+    let scope;
+    if (scopeParam && VALID.includes(scopeParam)) {
+        scope = scopeParam === "all" && !isPrivileged ? "mine" : scopeParam;
+    } else {
+        scope = isPrivileged ? "all" : "mine";
+    }
+
     // ── Pagination ──
     const pageRaw = Number(searchParams.get("page") || 1);
     const sizeRaw = Number(searchParams.get("pageSize") || 20);
-    const page = Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
+    const page =
+        Number.isFinite(pageRaw) && pageRaw > 0 ? Math.floor(pageRaw) : 1;
     const pageSize =
         Number.isFinite(sizeRaw) && sizeRaw > 0
             ? Math.min(Math.floor(sizeRaw), 100)
@@ -31,9 +57,26 @@ export async function GET(request) {
     const where = ["l.tenant_id = ?"];
     const params = [user.tenant_id];
 
-    if (pipelineId) { where.push("l.pipeline_id = ?"); params.push(pipelineId); }
+    // Ownership scope
+    if (scope === "all") {
+        // no extra clause
+    } else if (scope === "created") {
+        where.push("l.created_by = ?");
+        params.push(user.id);
+    } else if (scope === "assigned") {
+        where.push("l.assigned_to = ?");
+        params.push(user.id);
+    } else {
+        // "mine"
+        where.push("(l.assigned_to = ? OR l.created_by = ?)");
+        params.push(user.id, user.id);
+    }
 
-    // Prefer stage_key; fall back to legacy `status` if no stage_key sent
+    if (pipelineId) {
+        where.push("l.pipeline_id = ?");
+        params.push(pipelineId);
+    }
+
     if (stageKey) {
         where.push("l.stage_key = ?");
         params.push(stageKey);
@@ -42,13 +85,22 @@ export async function GET(request) {
         params.push(status);
     }
 
-    if (assigned) { where.push("l.assigned_to = ?"); params.push(assigned); }
+    if (assigned) {
+        where.push("l.assigned_to = ?");
+        params.push(assigned);
+    }
+
     if (tagId) {
-        where.push("EXISTS (SELECT 1 FROM lead_tags WHERE lead_id = l.id AND tag_id = ?)");
+        where.push(
+            "EXISTS (SELECT 1 FROM lead_tags WHERE lead_id = l.id AND tag_id = ?)"
+        );
         params.push(tagId);
     }
+
     if (q) {
-        where.push("(l.first_name LIKE ? OR l.last_name LIKE ? OR l.email LIKE ? OR l.company LIKE ?)");
+        where.push(
+            "(l.first_name LIKE ? OR l.last_name LIKE ? OR l.email LIKE ? OR l.company LIKE ?)"
+        );
         const like = `%${q}%`;
         params.push(like, like, like, like);
     }
@@ -67,13 +119,15 @@ export async function GET(request) {
         SELECT
             l.*,
             u.name AS assigned_name,
+            cu.name AS created_by_name,
             GROUP_CONCAT(
                 DISTINCT CONCAT(t.id, ':', t.name, ':', t.color)
                 ORDER BY t.name
                 SEPARATOR '|'
             ) AS tags_raw
         FROM leads l
-        LEFT JOIN users u ON u.id = l.assigned_to
+        LEFT JOIN users u  ON u.id  = l.assigned_to
+        LEFT JOIN users cu ON cu.id = l.created_by
         LEFT JOIN lead_tags lt ON lt.lead_id = l.id
         LEFT JOIN tags t ON t.id = lt.tag_id
         WHERE ${whereSql}
@@ -97,6 +151,7 @@ export async function GET(request) {
 
     return NextResponse.json({
         success: true,
+        scope,
         leads,
         total,
         page,
@@ -123,12 +178,11 @@ export async function POST(request) {
         first_name, last_name, email, phone, company, job_title,
         source, priority = "medium", value = 0, notes,
         assigned_to = null,
-        pipeline_id,             // required now
-        stage_key,               // preferred
-        status,                  // legacy fallback
+        pipeline_id,
+        stage_key,
+        status,
     } = body;
 
-    // ── Validate name/email ──
     if (!first_name && !last_name && !email) {
         return NextResponse.json(
             { success: false, message: "At least a name or email is required." },
@@ -136,7 +190,6 @@ export async function POST(request) {
         );
     }
 
-    // ── Pipeline required ──
     const pipelineId = Number(pipeline_id);
     if (!Number.isInteger(pipelineId) || pipelineId <= 0) {
         return NextResponse.json(
@@ -145,7 +198,6 @@ export async function POST(request) {
         );
     }
 
-    // ── Verify pipeline belongs to tenant ──
     const [p] = await db.execute(
         "SELECT id FROM pipelines WHERE id = ? AND tenant_id = ? LIMIT 1",
         [pipelineId, user.tenant_id]
@@ -157,15 +209,15 @@ export async function POST(request) {
         );
     }
 
-    // ── Plan limit check ──
     const blocked = await checkCanAddLead(pipelineId);
     if (blocked) {
         return NextResponse.json({ success: false, ...blocked }, { status: 403 });
     }
 
-    // ── Resolve stage_key ──
-    // Prefer stage_key; fallback to status; fallback to the first stage of the pipeline
-    let resolvedStageKey = (stage_key || status || "").toString().trim().toLowerCase();
+    let resolvedStageKey = (stage_key || status || "")
+        .toString()
+        .trim()
+        .toLowerCase();
 
     if (!resolvedStageKey) {
         const [firstStage] = await db.execute(
@@ -177,7 +229,6 @@ export async function POST(request) {
         resolvedStageKey = firstStage[0]?.status_key || "new";
     }
 
-    // ── Validate the stage exists in this pipeline ──
     const [stage] = await db.execute(
         `SELECT status_key FROM pipeline_stages
          WHERE pipeline_id = ? AND status_key = ? LIMIT 1`,
@@ -195,18 +246,20 @@ export async function POST(request) {
 
     const clean = (v) => (v === undefined || v === "" ? null : v);
 
-    // ── Insert ──
+    // Mirror stage_key into legacy `status` column to satisfy NOT NULL
     const [result] = await db.execute(
         `INSERT INTO leads
-            (tenant_id, pipeline_id, stage_key, assigned_to,
+            (tenant_id, pipeline_id, stage_key, status, assigned_to, created_by,
              first_name, last_name, email, phone, company, job_title,
              source, priority, value, notes)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [
             user.tenant_id,
             pipelineId,
             resolvedStageKey,
+            resolvedStageKey,
             clean(assigned_to),
+            user.id,
             clean(first_name),
             clean(last_name),
             clean(email),
