@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { checkCanCreatePipeline, getLimitsForPlan } from "@/lib/plan-limits";
+import { checkCanCreatePipeline, getLimitsForPlan } from "@/lib/plans";
 
 export async function GET() {
     const user = await getCurrentUser();

@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { getCurrentUser } from "@/lib/auth";
+import LeadRowActions from "@/components/LeadRowActions";
 
 const STATUSES = ["new", "contacted", "qualified", "proposal", "won", "lost"];
 
@@ -376,7 +377,7 @@ export default async function LeadsPage({ searchParams }) {
                     <EmptyState hasFilters={hasFilters} q={q} status={status} tagId={tag_id} />
                 ) : (
                     <>
-                        <div className="overflow-x-auto">
+                        <div className="overflow-x-auto overflow-y-visible">
                             <table className="w-full min-w-[1000px] text-sm">
                                 <thead>
                                     <tr className="border-b border-slate-100 bg-slate-50/60 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -527,15 +528,12 @@ export default async function LeadsPage({ searchParams }) {
                                                         </span>
                                                     )}
                                                 </td>
+                                                
+                                                
                                                 <td className="px-4 py-3 text-right">
-                                                    <Link
-                                                        href={`/dashboard/leads/${l.id}`}
-                                                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 opacity-0 transition-all hover:bg-slate-100 hover:text-slate-700 group-hover:opacity-100"
-                                                        aria-label="Open lead"
-                                                    >
-                                                        <ArrowUpRight className="h-4 w-4" />
-                                                    </Link>
+                                                    <LeadRowActions lead={l} />
                                                 </td>
+
                                             </tr>
                                         );
                                     })}

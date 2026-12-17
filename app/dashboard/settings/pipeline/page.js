@@ -15,11 +15,12 @@ import {
     Palette,
     Layers,
     Star,
-    MoreVertical,
     AlertTriangle,
     ChevronDown,
     GripVertical,
 } from "lucide-react";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import { useToast } from "@/components/Toast";
 
 const DEFAULT_COLOR = "#6366f1";
 const COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
@@ -36,6 +37,21 @@ const INR = new Intl.NumberFormat("en-IN", {
 const fmt = (v) => INR.format(Number.isFinite(Number(v)) ? Number(v) : 0);
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
+/* Truthy-coerce a DB boolean (true / 1 / "1" / "true") into a real JS boolean. */
+const toBool = (v) => v === true || v === 1 || v === "1" || v === "true";
+
+/* Normalize a possibly-missing count. Returns null when unknown, a number otherwise. */
+const toCount = (v) =>
+    v === undefined || v === null || v === ""
+        ? null
+        : Number.isFinite(Number(v))
+            ? Number(v)
+            : null;
+
+/* "3 stages" / "1 stage" / "—" */
+const plural = (n, word) =>
+    n == null ? "—" : `${n} ${word}${n === 1 ? "" : "s"}`;
+
 function safeColor(c) {
     return COLOR_RE.test(c || "") ? c : DEFAULT_COLOR;
 }
@@ -44,6 +60,8 @@ function safeColor(c) {
    Page
    ────────────────────────────────────────────────────────────── */
 export default function PipelineSettingsPage() {
+    const toast = useToast();
+
     const [pipelines, setPipelines] = useState([]);
     const [pipelinesLoading, setPipelinesLoading] = useState(true);
     const [selectedPipelineId, setSelectedPipelineId] = useState(null);
@@ -64,9 +82,9 @@ export default function PipelineSettingsPage() {
     const [editingPipelineId, setEditingPipelineId] = useState(null);
     const [pipelineDraft, setPipelineDraft] = useState({ name: "" });
 
-    const [menuOpenId, setMenuOpenId] = useState(null);
     const [deletingPipelineId, setDeletingPipelineId] = useState(null);
     const [pipelineError, setPipelineError] = useState("");
+    const [confirmPipeline, setConfirmPipeline] = useState(null);
 
     const [stages, setStages] = useState([]);
     const [stagesLoading, setStagesLoading] = useState(false);
@@ -81,6 +99,7 @@ export default function PipelineSettingsPage() {
     const [stageDraft, setStageDraft] = useState({ name: "", color: DEFAULT_COLOR });
 
     const [deletingStageId, setDeletingStageId] = useState(null);
+    const [confirmStage, setConfirmStage] = useState(null);
 
     /* ── Drag-to-reorder state ── */
     const [draggingId, setDraggingId] = useState(null);
@@ -97,20 +116,6 @@ export default function PipelineSettingsPage() {
             abortStagesRef.current?.abort();
         };
     }, []);
-
-    useEffect(() => {
-        if (!menuOpenId) return;
-        const onDown = () => setMenuOpenId(null);
-        const onKey = (e) => {
-            if (e.key === "Escape") setMenuOpenId(null);
-        };
-        window.addEventListener("mousedown", onDown);
-        window.addEventListener("keydown", onKey);
-        return () => {
-            window.removeEventListener("mousedown", onDown);
-            window.removeEventListener("keydown", onKey);
-        };
-    }, [menuOpenId]);
 
     useEffect(() => {
         if (!pipelineDropdownOpen) return;
@@ -146,7 +151,6 @@ export default function PipelineSettingsPage() {
             );
             if (items.length === 0) return;
 
-            // Find which gap the cursor is closest to
             let closestIndex = items.length;
             let closestDistance = Infinity;
 
@@ -176,10 +180,9 @@ export default function PipelineSettingsPage() {
                 toIndex === fromIndex ||
                 toIndex === fromIndex + 1
             ) {
-                return; // no move
+                return;
             }
 
-            // Compute the new order
             const targetIndex = toIndex > fromIndex ? toIndex - 1 : toIndex;
             if (targetIndex === fromIndex) return;
 
@@ -187,7 +190,6 @@ export default function PipelineSettingsPage() {
             const [moved] = reordered.splice(fromIndex, 1);
             reordered.splice(targetIndex, 0, moved);
 
-            // Optimistic
             setStages(reordered);
             await persistReorder(reordered);
         };
@@ -214,18 +216,26 @@ export default function PipelineSettingsPage() {
             const data = await res.json();
             if (!data.success) throw new Error(data.message || "Failed to load pipelines");
 
-            setPipelines(data.pipelines || []);
+            // Normalize every pipeline row:
+            //  - is_default → real boolean (fixes filled-star-on-every-row bug)
+            //  - stage_count / lead_count → number | null (fixes "0 instead of —" bug)
+            const normalized = (data.pipelines || []).map((p) => ({
+                ...p,
+                is_default: toBool(p.is_default),
+                stage_count: toCount(p.stage_count),
+                lead_count: toCount(p.lead_count),
+            }));
+
+            setPipelines(normalized);
             setLimits(data.limits || { maxPipelines: 1, maxLeadsPerPipeline: 100 });
             setPlan(data.plan || "free");
             setCanCreatePipeline(Boolean(data.canCreate));
 
             setSelectedPipelineId((prev) => {
-                if (prev && (data.pipelines || []).some((p) => p.id === prev)) {
+                if (prev && normalized.some((p) => p.id === prev)) {
                     return prev;
                 }
-                const def =
-                    (data.pipelines || []).find((p) => p.is_default) ||
-                    (data.pipelines || [])[0];
+                const def = normalized.find((p) => p.is_default) || normalized[0];
                 return def?.id ?? null;
             });
         } catch (e) {
@@ -259,12 +269,17 @@ export default function PipelineSettingsPage() {
             const data = await res.json();
             if (!data.success) throw new Error(data.message || "Failed to load stages");
             if (mountedRef.current) {
-                setStages(data.stages || []);
+                const normalizedStages = (data.stages || []).map((s) => ({
+                    ...s,
+                    lead_count: toCount(s.lead_count),
+                    total_value: toCount(s.total_value),
+                }));
+                setStages(normalizedStages);
                 setSelectedStageId((prev) => {
-                    if (prev && (data.stages || []).some((s) => s.id === prev)) {
+                    if (prev && normalizedStages.some((s) => s.id === prev)) {
                         return prev;
                     }
-                    return data.stages?.[0]?.id ?? null;
+                    return normalizedStages[0]?.id ?? null;
                 });
             }
         } catch (e) {
@@ -279,7 +294,7 @@ export default function PipelineSettingsPage() {
         loadStages();
     }, [loadStages]);
 
-    /* ── Persist reorder: PATCH each stage's new position ── */
+    /* ── Persist reorder ── */
     async function persistReorder(reordered) {
         if (!selectedPipelineId) return;
         try {
@@ -296,7 +311,8 @@ export default function PipelineSettingsPage() {
                 )
             );
         } catch {
-            await loadStages(); // rollback on any failure
+            toast.error("Failed to save new order");
+            await loadStages();
         }
     }
 
@@ -319,8 +335,10 @@ export default function PipelineSettingsPage() {
             setAddingPipeline(false);
             await loadPipelines();
             if (data.id) setSelectedPipelineId(data.id);
+            toast.success("Pipeline created");
         } catch (e) {
             setPipelineError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setSavingPipeline(false);
         }
@@ -329,7 +347,6 @@ export default function PipelineSettingsPage() {
     function startEditPipeline(p) {
         setEditingPipelineId(p.id);
         setPipelineDraft({ name: p.name });
-        setMenuOpenId(null);
     }
     function cancelEditPipeline() {
         setEditingPipelineId(null);
@@ -351,15 +368,16 @@ export default function PipelineSettingsPage() {
             if (!data.success) throw new Error(data.message || "Failed to rename");
             cancelEditPipeline();
             await loadPipelines();
+            toast.success("Pipeline renamed");
         } catch (e) {
             setPipelineError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setSavingPipeline(false);
         }
     }
 
     async function setDefaultPipeline(p) {
-        setMenuOpenId(null);
         try {
             setPipelineError("");
             const res = await fetch(`/api/pipelines/${p.id}`, {
@@ -370,31 +388,31 @@ export default function PipelineSettingsPage() {
             const data = await res.json();
             if (!data.success) throw new Error(data.message || "Failed to set default");
             await loadPipelines();
+            toast.success(`"${p.name}" is now the default pipeline`);
         } catch (e) {
             setPipelineError(e.message);
+            toast.error(e.message);
         }
     }
 
-    async function removePipeline(p) {
-        setMenuOpenId(null);
-        if (deletingPipelineId != null) return;
-        if (
-            !window.confirm(
-                `Delete "${p.name}"? This also removes its stages. Leads must be moved first.`
-            )
-        ) {
-            return;
-        }
+    async function confirmDeletePipeline() {
+        const p = confirmPipeline;
+        if (!p) return;
         try {
             setDeletingPipelineId(p.id);
             setPipelineError("");
             const res = await fetch(`/api/pipelines/${p.id}`, { method: "DELETE" });
-            const data = await res.json();
-            if (!data.success) throw new Error(data.message || "Failed to delete");
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) {
+                throw new Error(data.message || "Failed to delete");
+            }
             if (p.id === selectedPipelineId) setSelectedPipelineId(null);
             await loadPipelines();
+            setConfirmPipeline(null);
+            toast.success(`"${p.name}" deleted`);
         } catch (e) {
             setPipelineError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setDeletingPipelineId(null);
         }
@@ -422,8 +440,10 @@ export default function PipelineSettingsPage() {
             setAddingStage(false);
             await loadStages();
             await loadPipelines();
+            toast.success("Stage added");
         } catch (e) {
             setStagesError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setSavingStage(false);
         }
@@ -464,22 +484,18 @@ export default function PipelineSettingsPage() {
             if (!data.success) throw new Error(data.message || "Failed to update stage");
             cancelEditStage();
             await loadStages();
+            toast.success("Stage updated");
         } catch (e) {
             setStagesError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setSavingStage(false);
         }
     }
 
-    async function removeStage(stage) {
-        if (deletingStageId != null || !selectedPipelineId) return;
-        if (
-            !window.confirm(
-                `Delete "${stage.name}"? Leads in this stage will be affected.`
-            )
-        ) {
-            return;
-        }
+    async function confirmDeleteStage() {
+        const stage = confirmStage;
+        if (!stage || !selectedPipelineId) return;
         try {
             setDeletingStageId(stage.id);
             setStagesError("");
@@ -487,12 +503,17 @@ export default function PipelineSettingsPage() {
                 `/api/pipelines/${selectedPipelineId}/stages?stage_id=${stage.id}`,
                 { method: "DELETE" }
             );
-            const data = await res.json();
-            if (!data.success) throw new Error(data.message || "Failed to delete stage");
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok || data.success === false) {
+                throw new Error(data.message || "Failed to delete stage");
+            }
             await loadStages();
             await loadPipelines();
+            setConfirmStage(null);
+            toast.success(`"${stage.name}" deleted`);
         } catch (e) {
             setStagesError(e.message);
+            toast.error(e.message);
         } finally {
             if (mountedRef.current) setDeletingStageId(null);
         }
@@ -530,10 +551,7 @@ export default function PipelineSettingsPage() {
                             className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-lg border border-stone-200 bg-white px-3 text-sm font-medium text-stone-600 hover:bg-stone-50 disabled:opacity-50 md:flex-none"
                         >
                             <RefreshCw
-                                className={`h-4 w-4 ${pipelinesLoading || stagesLoading
-                                        ? "animate-spin"
-                                        : ""
-                                    }`}
+                                className={`h-4 w-4 ${pipelinesLoading || stagesLoading ? "animate-spin" : ""}`}
                             />
                             <span className="hidden sm:inline">Refresh</span>
                         </button>
@@ -567,8 +585,7 @@ export default function PipelineSettingsPage() {
                                 )}
                             </div>
                             <ChevronDown
-                                className={`h-4 w-4 shrink-0 text-stone-400 transition-transform ${pipelineDropdownOpen ? "rotate-180" : ""
-                                    }`}
+                                className={`h-4 w-4 shrink-0 text-stone-400 transition-transform ${pipelineDropdownOpen ? "rotate-180" : ""}`}
                             />
                         </button>
 
@@ -594,18 +611,15 @@ export default function PipelineSettingsPage() {
                                                 className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-sm hover:bg-stone-50"
                                             >
                                                 <div
-                                                    className={`h-2 w-2 shrink-0 rounded-full ${active
-                                                            ? "bg-stone-900"
-                                                            : "bg-stone-300"
-                                                        }`}
+                                                    className={`h-2 w-2 shrink-0 rounded-full ${active ? "bg-stone-900" : "bg-stone-300"}`}
                                                 />
                                                 <div className="min-w-0 flex-1">
                                                     <p className="truncate font-medium text-stone-900">
                                                         {p.name}
                                                     </p>
                                                     <p className="truncate text-[11px] text-stone-400">
-                                                        {num(p.stage_count)} stages ·{" "}
-                                                        {num(p.lead_count)} leads
+                                                        {plural(p.stage_count, "stage")} ·{" "}
+                                                        {plural(p.lead_count, "lead")}
                                                     </p>
                                                 </div>
                                                 {p.is_default && (
@@ -656,7 +670,7 @@ export default function PipelineSettingsPage() {
                                     {pipelines.map((p) => {
                                         const active = p.id === selectedPipelineId;
                                         const isEditing = editingPipelineId === p.id;
-                                        const menuOpen = menuOpenId === p.id;
+                                        const isDefault = p.is_default === true;
 
                                         if (isEditing) {
                                             return (
@@ -703,9 +717,9 @@ export default function PipelineSettingsPage() {
                                         return (
                                             <li
                                                 key={p.id}
-                                                className={`group relative ${active ? "bg-stone-50" : ""
-                                                    }`}
+                                                className={`group relative ${active ? "bg-stone-50" : ""}`}
                                             >
+                                                {/* Row body — clickable to select */}
                                                 <button
                                                     onClick={() => {
                                                         setSelectedPipelineId(p.id);
@@ -713,98 +727,80 @@ export default function PipelineSettingsPage() {
                                                         setAddingStage(false);
                                                         setSelectedStageId(null);
                                                     }}
-                                                    className={`flex w-full items-center gap-2 px-3 py-3 text-left transition-colors ${active
-                                                            ? "text-stone-900"
-                                                            : "text-stone-600 hover:bg-stone-50"
+                                                    className={`flex w-full items-center gap-2 px-3 py-3 pr-[72px] text-left transition-colors ${active
+                                                        ? "text-stone-900"
+                                                        : "text-stone-600 hover:bg-stone-50"
                                                         }`}
                                                 >
                                                     <div
-                                                        className={`h-2 w-2 shrink-0 rounded-full ${active
-                                                                ? "bg-stone-900"
-                                                                : "bg-stone-300"
-                                                            }`}
+                                                        className={`h-2 w-2 shrink-0 rounded-full ${active ? "bg-stone-900" : "bg-stone-300"}`}
                                                     />
                                                     <div className="min-w-0 flex-1">
-                                                        <p className="truncate text-sm font-medium">
-                                                            {p.name}
-                                                        </p>
-                                                        <p className="truncate text-[11px] text-stone-400">
-                                                            {num(p.stage_count)} stages ·{" "}
-                                                            {num(p.lead_count)} leads
-                                                        </p>
-                                                    </div>
-                                                    {p.is_default && (
-                                                        <Star
-                                                            className="h-3 w-3 shrink-0 fill-amber-400 text-amber-400"
-                                                            aria-label="Default"
-                                                        />
-                                                    )}
-                                                </button>
-
-                                                <button
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setMenuOpenId(
-                                                            menuOpen ? null : p.id
-                                                        );
-                                                    }}
-                                                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1.5 text-stone-400 transition-opacity hover:bg-stone-100 hover:text-stone-700 md:opacity-0 md:group-hover:opacity-100"
-                                                    aria-label="Pipeline actions"
-                                                >
-                                                    <MoreVertical className="h-4 w-4 md:h-3.5 md:w-3.5" />
-                                                </button>
-
-                                                {menuOpen && (
-                                                    <>
-                                                        <div
-                                                            className="fixed inset-0 z-30"
-                                                            onClick={() =>
-                                                                setMenuOpenId(null)
-                                                            }
-                                                        />
-                                                        <div className="absolute right-2 top-full z-40 mt-1 w-44 rounded-lg border border-stone-200 bg-white p-1 shadow-lg">
-                                                            <button
-                                                                onClick={() =>
-                                                                    startEditPipeline(p)
-                                                                }
-                                                                className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-stone-700 hover:bg-stone-50"
-                                                            >
-                                                                <Pencil className="h-3 w-3" />
-                                                                Rename
-                                                            </button>
-                                                            {!p.is_default && (
-                                                                <button
-                                                                    onClick={() =>
-                                                                        setDefaultPipeline(p)
-                                                                    }
-                                                                    className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-stone-700 hover:bg-stone-50"
-                                                                >
-                                                                    <Star className="h-3 w-3" />
-                                                                    Set as default
-                                                                </button>
-                                                            )}
-                                                            {!p.is_default && (
-                                                                <button
-                                                                    onClick={() =>
-                                                                        removePipeline(p)
-                                                                    }
-                                                                    disabled={
-                                                                        deletingPipelineId ===
-                                                                        p.id
-                                                                    }
-                                                                    className="flex w-full items-center gap-2 rounded px-2 py-2 text-left text-xs text-rose-600 hover:bg-rose-50 disabled:opacity-50"
-                                                                >
-                                                                    {deletingPipelineId ===
-                                                                        p.id ? (
-                                                                        <Loader2 className="h-3 w-3 animate-spin" />
-                                                                    ) : (
-                                                                        <Trash2 className="h-3 w-3" />
-                                                                    )}
-                                                                    Delete
-                                                                </button>
+                                                        <div className="flex items-center gap-1.5">
+                                                            <p className="truncate text-sm font-medium">
+                                                                {p.name}
+                                                            </p>
+                                                            {isDefault && (
+                                                                <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-amber-700 ring-1 ring-inset ring-amber-200">
+                                                                    Default
+                                                                </span>
                                                             )}
                                                         </div>
-                                                    </>
+                                                        <p className="truncate text-[11px] text-stone-400">
+                                                            {plural(p.stage_count, "stage")} ·{" "}
+                                                            {plural(p.lead_count, "lead")}
+                                                        </p>
+                                                    </div>
+                                                </button>
+
+                                                {/* Row-level CRUD group: Edit + Delete */}
+                                                <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+                                                    <button
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            startEditPipeline(p);
+                                                        }}
+                                                        title="Rename pipeline"
+                                                        aria-label={`Rename ${p.name}`}
+                                                        className="rounded p-1.5 text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700"
+                                                    >
+                                                        <Pencil className="h-3.5 w-3.5" />
+                                                    </button>
+
+                                                    {!isDefault && (
+                                                        <button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setConfirmPipeline(p);
+                                                            }}
+                                                            disabled={deletingPipelineId === p.id}
+                                                            title="Delete pipeline"
+                                                            aria-label={`Delete ${p.name}`}
+                                                            className="rounded p-1.5 text-stone-400 transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                                                        >
+                                                            {deletingPipelineId === p.id ? (
+                                                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                                            ) : (
+                                                                <Trash2 className="h-3.5 w-3.5" />
+                                                            )}
+                                                        </button>
+                                                    )}
+                                                </div>
+
+                                                {/* Separate default action — its own line, only on non-default rows */}
+                                                {!isDefault && (
+                                                    <div className="border-t border-stone-100 px-3 py-1.5">
+                                                        <button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setDefaultPipeline(p);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 text-[11px] font-medium text-stone-400 transition-colors hover:text-amber-700"
+                                                        >
+                                                            <Star className="h-2.5 w-2.5" />
+                                                            Set as default
+                                                        </button>
+                                                    </div>
                                                 )}
                                             </li>
                                         );
@@ -875,10 +871,8 @@ export default function PipelineSettingsPage() {
                                                 <p className="mt-0.5 break-words text-amber-700">
                                                     Your {plan} plan allows{" "}
                                                     {limits.maxPipelines} pipeline
-                                                    {limits.maxPipelines === 1
-                                                        ? ""
-                                                        : "s"}
-                                                    . Upgrade to add more.
+                                                    {limits.maxPipelines === 1 ? "" : "s"}.
+                                                    Upgrade to add more.
                                                 </p>
                                             </div>
                                         </div>
@@ -976,8 +970,8 @@ export default function PipelineSettingsPage() {
                                                     })
                                                 }
                                                 className={`h-7 w-7 rounded-md ring-offset-1 transition-all md:h-6 md:w-6 ${active
-                                                        ? "ring-2 ring-stone-900"
-                                                        : "hover:scale-110"
+                                                    ? "ring-2 ring-stone-900"
+                                                    : "hover:scale-110"
                                                     }`}
                                                 style={{ backgroundColor: c }}
                                                 aria-label={`Color ${c}`}
@@ -1090,34 +1084,30 @@ export default function PipelineSettingsPage() {
                                                 key={stage.id}
                                                 data-stage-row
                                                 className={`group relative flex items-center gap-2 px-4 py-3 transition-colors md:gap-3 ${isDragging
-                                                        ? "opacity-40"
-                                                        : isSelected
-                                                            ? "bg-stone-50"
-                                                            : "hover:bg-stone-50/60"
+                                                    ? "opacity-40"
+                                                    : isSelected
+                                                        ? "bg-stone-50"
+                                                        : "hover:bg-stone-50/60"
                                                     }`}
                                             >
-                                                {/* Drop indicator — before this row */}
                                                 {showDropBefore && (
                                                     <span className="pointer-events-none absolute -top-px left-4 right-4 h-0.5 rounded-full bg-stone-900" />
                                                 )}
-                                                {/* Drop indicator — after last row */}
                                                 {showDropAfter && (
                                                     <span className="pointer-events-none absolute -bottom-px left-4 right-4 h-0.5 rounded-full bg-stone-900" />
                                                 )}
 
-                                                {/* Drag handle */}
                                                 <button
                                                     onMouseDown={(e) => {
                                                         e.preventDefault();
                                                         setDraggingId(stage.id);
                                                         setDropIndex(index);
                                                     }}
-                                                    onTouchStart={(e) => {
+                                                    onTouchStart={() => {
                                                         setDraggingId(stage.id);
                                                         setDropIndex(index);
                                                     }}
-                                                    className={`cursor-grab touch-none rounded p-1 text-stone-300 transition-colors hover:bg-stone-100 hover:text-stone-600 active:cursor-grabbing ${isDragging ? "text-stone-600" : ""
-                                                        }`}
+                                                    className={`cursor-grab touch-none rounded p-1 text-stone-300 transition-colors hover:bg-stone-100 hover:text-stone-600 active:cursor-grabbing ${isDragging ? "text-stone-600" : ""}`}
                                                     aria-label={`Reorder ${stage.name}`}
                                                     title="Drag to reorder"
                                                 >
@@ -1139,8 +1129,10 @@ export default function PipelineSettingsPage() {
                                                         {stage.name}
                                                     </p>
                                                     <p className="truncate text-[11px] text-stone-400">
-                                                        {num(stage.lead_count)} leads ·{" "}
-                                                        {fmt(stage.total_value)}
+                                                        {plural(stage.lead_count, "lead")} ·{" "}
+                                                        {stage.total_value == null
+                                                            ? "—"
+                                                            : fmt(stage.total_value)}
                                                     </p>
                                                 </div>
                                                 <div className="flex shrink-0 items-center gap-0.5">
@@ -1157,11 +1149,9 @@ export default function PipelineSettingsPage() {
                                                     <button
                                                         onClick={(e) => {
                                                             e.stopPropagation();
-                                                            removeStage(stage);
+                                                            setConfirmStage(stage);
                                                         }}
-                                                        disabled={
-                                                            deletingStageId === stage.id
-                                                        }
+                                                        disabled={deletingStageId === stage.id}
                                                         title="Delete"
                                                         className="rounded p-2 text-stone-400 hover:bg-rose-100 hover:text-rose-600 disabled:opacity-30 md:p-1.5"
                                                     >
@@ -1238,6 +1228,42 @@ export default function PipelineSettingsPage() {
                     </aside>
                 </div>
             </div>
+
+            {/* Delete pipeline dialog */}
+            <ConfirmDialog
+                open={Boolean(confirmPipeline)}
+                tone="danger"
+                title={`Delete "${confirmPipeline?.name || ""}"?`}
+                description="This removes the pipeline and all its stages. Leads in those stages must be moved to another pipeline first — deletion will fail if any are still attached."
+                confirmLabel={deletingPipelineId ? "Deleting…" : "Delete pipeline"}
+                loading={deletingPipelineId !== null}
+                onConfirm={confirmDeletePipeline}
+                onCancel={() => {
+                    if (deletingPipelineId === null) setConfirmPipeline(null);
+                }}
+            />
+
+            {/* Delete stage dialog */}
+            <ConfirmDialog
+                open={Boolean(confirmStage)}
+                tone="danger"
+                title={`Delete "${confirmStage?.name || ""}"?`}
+                description={
+                    confirmStage
+                        ? `This will delete the stage from "${selectedPipeline?.name || "this pipeline"}". ${confirmStage.lead_count > 0
+                            ? `${confirmStage.lead_count} lead${confirmStage.lead_count === 1 ? "" : "s"
+                            } in this stage will be affected.`
+                            : "No leads are currently in this stage."
+                        }`
+                        : ""
+                }
+                confirmLabel={deletingStageId ? "Deleting…" : "Delete stage"}
+                loading={deletingStageId !== null}
+                onConfirm={confirmDeleteStage}
+                onCancel={() => {
+                    if (deletingStageId === null) setConfirmStage(null);
+                }}
+            />
         </div>
     );
 }
@@ -1291,7 +1317,7 @@ function PreviewPanel({ stage, stages }) {
                             Leads
                         </p>
                         <p className="mt-1 text-lg font-bold tabular-nums text-stone-900">
-                            {num(stage.lead_count)}
+                            {stage.lead_count == null ? "—" : stage.lead_count}
                         </p>
                     </div>
                     <div className="rounded-lg bg-white p-3">
@@ -1299,7 +1325,9 @@ function PreviewPanel({ stage, stages }) {
                             Value
                         </p>
                         <p className="mt-1 text-sm font-bold tabular-nums text-stone-900">
-                            {fmt(stage.total_value)}
+                            {stage.total_value == null
+                                ? "—"
+                                : fmt(stage.total_value)}
                         </p>
                     </div>
                 </div>
@@ -1309,7 +1337,7 @@ function PreviewPanel({ stage, stages }) {
                         Key
                     </span>
                     <span className="min-w-0 break-all font-mono text-[11px] text-stone-600">
-                        {stage.status_key}
+                        {stage.status_key || "—"}
                     </span>
                 </div>
 

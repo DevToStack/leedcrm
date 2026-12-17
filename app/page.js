@@ -429,6 +429,9 @@ function DeepDive() {
 /* ──────────────────────────────────────────────────────────────
    Pricing with toggle
    ────────────────────────────────────────────────────────────── */
+/* ──────────────────────────────────────────────────────────────
+Pricing
+────────────────────────────────────────────────────────────── */
 function Pricing() {
   return (
     <section id="pricing" className="relative py-24 sm:py-32">
@@ -441,19 +444,21 @@ function Pricing() {
             Start free. Upgrade when it clicks.
           </h2>
           <p className="mt-4 text-base text-slate-600">
-            No per-seat pricing. No surprise invoices. Cancel anytime.
+            Flat pricing per workspace. No per-seat surprises.
+            Cancel anytime.
           </p>
         </div>
 
-        <div className="mt-16 grid gap-6 lg:grid-cols-3">
+        <div className="mt-16 grid gap-6 md:grid-cols-2 xl:grid-cols-4">
           {PLANS.map((plan) => (
             <PlanCard key={plan.name} plan={plan} />
           ))}
         </div>
 
         <p className="mt-10 text-center text-xs text-slate-500">
-          All plans include unlimited leads, unlimited pipelines, and
-          unlimited teammates during the trial.
+          Every plan includes a 1-owner workspace. Seats shown are the
+          agents you can add on top of the owner. Prices in INR,
+          billed monthly.
         </p>
       </div>
     </section>
@@ -463,29 +468,53 @@ function Pricing() {
 const PLANS = [
   {
     name: "Free",
-    price: "$0",
+    price: "₹0",
     period: "forever",
-    description: "For trying out the basics.",
+    description: "Get started with the essentials.",
     features: [
-      "Up to 100 leads",
+      "1 owner + 1 agent",
+      "100 leads",
       "1 pipeline",
-      "Basic reports",
-      "Email support",
+      "Basic lead management",
+      "Custom tags",
+      "Basic task assignments",
+      "Activity records & notes",
+      "Basic search & filtering",
     ],
     cta: "Start free",
     highlighted: false,
   },
   {
+    name: "Starter",
+    price: "₹199",
+    period: "per month",
+    description: "For small teams getting organized.",
+    features: [
+      "1 owner + 2 agents",
+      "1,000 leads",
+      "2 pipelines with stages",
+      "Drag & drop progression",
+      "Task management page",
+      "Full activity tracking",
+      "Advanced filtering",
+    ],
+    cta: "Start Starter",
+    highlighted: false,
+  },
+  {
     name: "Pro",
-    price: "$29",
+    price: "₹799",
     period: "per month",
     description: "For growing teams that need more.",
     features: [
-      "Unlimited leads",
-      "Custom pipelines",
-      "Advanced reports",
-      "Team roles & permissions",
-      "Priority support",
+      "1 owner + 5 agents",
+      "5,000 leads",
+      "5 pipelines",
+      "Multi-team invitations",
+      "Advanced task assignment",
+      "Team activity tracking",
+      "Customizable pipelines",
+      "Enhanced pipeline management",
     ],
     cta: "Start free trial",
     highlighted: true,
@@ -493,14 +522,16 @@ const PLANS = [
   {
     name: "Enterprise",
     price: "Custom",
-    period: "",
+    period: "contact us",
     description: "For larger organizations.",
     features: [
-      "Everything in Pro",
-      "SSO & audit logs",
-      "Dedicated manager",
-      "Custom SLA",
-      "Onboarding assistance",
+      "1 owner + 15 agents",
+      "20,000 leads",
+      "Unlimited pipelines",
+      "File attachments",
+      "Advanced permissions",
+      "Advanced activity history",
+      "Team management",
     ],
     cta: "Contact sales",
     highlighted: false,
@@ -510,9 +541,9 @@ const PLANS = [
 function PlanCard({ plan }) {
   return (
     <div
-      className={`relative rounded-2xl border p-6 transition-all ${plan.highlighted
-          ? "border-indigo-300 bg-gradient-to-b from-indigo-50 to-white shadow-xl shadow-indigo-900/10 hover:-translate-y-0.5"
-          : "border-slate-200 bg-white shadow-[0_1px_0_0_rgba(15,23,42,0.03)] hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-16px_rgba(15,23,42,0.18)]"
+      className={`relative flex flex-col rounded-2xl border p-6 transition-all ${plan.highlighted
+        ? "border-indigo-300 bg-gradient-to-b from-indigo-50 to-white shadow-xl shadow-indigo-900/10 hover:-translate-y-0.5"
+        : "border-slate-200 bg-white shadow-[0_1px_0_0_rgba(15,23,42,0.03)] hover:-translate-y-0.5 hover:shadow-[0_8px_24px_-16px_rgba(15,23,42,0.18)]"
         }`}
     >
       {plan.highlighted && (
@@ -532,7 +563,7 @@ function PlanCard({ plan }) {
       </div>
       <p className="mt-2 text-xs text-slate-600">{plan.description}</p>
 
-      <ul className="mt-6 space-y-2.5">
+      <ul className="mt-6 flex-1 space-y-2.5">
         {plan.features.map((f) => (
           <li
             key={f}
@@ -547,8 +578,8 @@ function PlanCard({ plan }) {
       <Link
         href="/register"
         className={`mt-8 flex h-10 w-full items-center justify-center gap-1.5 rounded-lg text-sm font-semibold transition-all active:scale-[0.98] ${plan.highlighted
-            ? "bg-slate-900 text-white hover:bg-slate-800"
-            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+          ? "bg-slate-900 text-white hover:bg-slate-800"
+          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
           }`}
       >
         {plan.cta}

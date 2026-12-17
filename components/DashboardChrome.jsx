@@ -25,6 +25,7 @@ import {
     Circle,
     AlertCircle,
 } from "lucide-react";
+import { ToastProvider } from "./Toast";
 
 /* ──────────────────────────────────────────────────────────────
    Helpers
@@ -317,7 +318,7 @@ export default function DashboardChrome({ user, children }) {
                                 {user.role}
                             </p>
                         </div>
-                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-500 transition-transform group-hover:translate-y-0.5" />
+                        
                     </Link>
                     <div className="mt-2">
                         <LogoutButton />
@@ -476,7 +477,7 @@ export default function DashboardChrome({ user, children }) {
 
                 {/* Page content */}
                 <main className="flex-1 overflow-x-hidden p-4 md:p-6 lg:p-8">
-                    <div className="mx-auto max-w-7xl">{children}</div>
+                    <div className="mx-auto max-w-7xl"><ToastProvider>{children}</ToastProvider></div>
                 </main>
             </div>
         </div>

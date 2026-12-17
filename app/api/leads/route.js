@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { checkCanAddLead } from "@/lib/plan-limits";
+import { checkCanAddLead } from "@/lib/plans";
 
 function canViewAllLeads(user) {
     return (

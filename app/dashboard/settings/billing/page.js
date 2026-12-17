@@ -17,68 +17,111 @@ import {
     ArrowRight,
     Zap,
     Building2,
+    Users,
+    GitBranch,
+    TrendingUp,
+    AlertTriangle,
 } from "lucide-react";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import { useToast } from "@/components/Toast";
 
 /* ──────────────────────────────────────────────────────────────
-   Plan catalogue (display only — no pricing logic on this page)
+   Plan catalogue (display) — matches lib/plans.js PLAN_LIMITS
    ────────────────────────────────────────────────────────────── */
 const PLAN_META = {
     free: {
         label: "Free",
         tone: "bg-slate-100 text-slate-700 ring-slate-200",
         dot: "bg-slate-500",
-        description: "For trying out the basics.",
-        features: ["Up to 100 leads", "1 pipeline", "Email support"],
+        description: "Get started with the essentials.",
+        price: "₹0",
+        period: "forever",
+        features: [
+            "1 owner + 1 agent",
+            "100 leads",
+            "1 pipeline",
+            "Basic lead management",
+            "Custom tags",
+            "Basic task assignments",
+            "Activity records & notes",
+            "Basic search & filtering",
+        ],
+    },
+    starter: {
+        label: "Starter",
+        tone: "bg-sky-50 text-sky-700 ring-sky-200",
+        dot: "bg-sky-500",
+        description: "For small teams getting organized.",
+        price: "₹199",
+        period: "per month",
+        features: [
+            "1 owner + 2 agents",
+            "1,000 leads",
+            "2 pipelines with stages",
+            "Drag & drop progression",
+            "Task management page",
+            "Full activity tracking",
+            "Advanced filtering",
+        ],
     },
     pro: {
         label: "Pro",
         tone: "bg-indigo-50 text-indigo-700 ring-indigo-200",
         dot: "bg-indigo-500",
         description: "For growing teams that need more room.",
-        features: ["Unlimited leads", "Custom pipelines", "Priority support"],
+        price: "₹799",
+        period: "per month",
+        features: [
+            "1 owner + 5 agents",
+            "5,000 leads",
+            "5 pipelines",
+            "Multi-team invitations",
+            "Advanced task assignment",
+            "Team activity tracking",
+            "Customizable pipelines",
+            "Enhanced pipeline management",
+        ],
     },
     enterprise: {
         label: "Enterprise",
         tone: "bg-violet-50 text-violet-700 ring-violet-200",
         dot: "bg-violet-500",
         description: "For larger organizations with custom needs.",
-        features: ["Everything in Pro", "SSO & audit logs", "Dedicated manager"],
+        price: "Custom",
+        period: "contact us",
+        features: [
+            "1 owner + 15 agents",
+            "20,000 leads",
+            "Unlimited pipelines",
+            "File attachments",
+            "Advanced permissions",
+            "Advanced activity history",
+            "Team management",
+        ],
     },
 };
 
+const PLAN_ORDER = ["free", "starter", "pro", "enterprise"];
+
 const STATUS_META = {
-    active: {
-        label: "Active",
-        icon: CheckCircle2,
-        tone: "text-emerald-700 bg-emerald-50 ring-emerald-200",
-    },
-    cancelled: {
-        label: "Cancelled",
-        icon: XCircle,
-        tone: "text-rose-700 bg-rose-50 ring-rose-200",
-    },
-    expired: {
-        label: "Expired",
-        icon: Clock,
-        tone: "text-amber-700 bg-amber-50 ring-amber-200",
-    },
-    past_due: {
-        label: "Past due",
-        icon: Clock,
-        tone: "text-amber-700 bg-amber-50 ring-amber-200",
-    },
-    trial: {
-        label: "Trial",
-        icon: Sparkles,
-        tone: "text-sky-700 bg-sky-50 ring-sky-200",
-    },
+    active: { label: "Active", icon: CheckCircle2, tone: "text-emerald-700 bg-emerald-50 ring-emerald-200" },
+    cancelled: { label: "Cancelled", icon: XCircle, tone: "text-rose-700 bg-rose-50 ring-rose-200" },
+    expired: { label: "Expired", icon: Clock, tone: "text-amber-700 bg-amber-50 ring-amber-200" },
+    past_due: { label: "Past due", icon: Clock, tone: "text-amber-700 bg-amber-50 ring-amber-200" },
+    trial: { label: "Trial", icon: Sparkles, tone: "text-sky-700 bg-sky-50 ring-sky-200" },
 };
 
 /* ────────────────────────────────────────────────────────────── */
 export default function BillingPage() {
+    const toast = useToast();
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+
+    const [busyPlan, setBusyPlan] = useState(null);
+    const [confirmPlan, setConfirmPlan] = useState(null);
+    const [confirmCancel, setConfirmCancel] = useState(false);
+    const [cancelling, setCancelling] = useState(false);
 
     const load = useCallback(async () => {
         try {
@@ -99,25 +142,74 @@ export default function BillingPage() {
         load();
     }, [load]);
 
+    async function switchPlan(targetPlan) {
+        if (!confirmPlan) return;
+        setBusyPlan(targetPlan);
+        try {
+            const res = await fetch("/api/billing/subscribe", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ plan: targetPlan }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || json.success === false) {
+                throw new Error(json.message || "Failed to switch plan");
+            }
+            toast.success(`Switched to ${PLAN_META[targetPlan]?.label || targetPlan}`);
+            setConfirmPlan(null);
+            await load();
+        } catch (e) {
+            toast.error(e.message || "Failed to switch plan");
+        } finally {
+            setBusyPlan(null);
+        }
+    }
+
+    async function cancelSubscription() {
+        setCancelling(true);
+        try {
+            const res = await fetch("/api/billing/cancel", { method: "POST" });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || json.success === false) {
+                throw new Error(json.message || "Failed to cancel");
+            }
+            toast.success("Subscription cancelled");
+            setConfirmCancel(false);
+            await load();
+        } catch (e) {
+            toast.error(e.message || "Failed to cancel");
+        } finally {
+            setCancelling(false);
+        }
+    }
+
     if (loading && !data) return <BillingSkeleton />;
 
     const plan = data?.plan || "free";
     const planMeta = PLAN_META[plan] || PLAN_META.free;
     const subscriptions = data?.subscriptions || [];
     const tenant = data?.tenant || {};
+    const usage = data?.usage || {};
 
-    // Active subscription (if any)
     const activeSub = subscriptions.find((s) => s.status === "active");
     const expiresAt = activeSub?.expires_at ? new Date(activeSub.expires_at) : null;
     const daysLeft = expiresAt
         ? Math.ceil((expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24))
         : null;
 
+    // Usage numbers with sensible fallbacks
+    const leadsUsed = Number(usage.leads?.used ?? 0);
+    const leadsLimit = usage.leads?.limit ?? null;
+    const pipelinesUsed = Number(usage.pipelines?.used ?? 0);
+    const pipelinesLimit = usage.pipelines?.limit ?? null;
+    const usersUsed = Number(usage.users?.used ?? 0);
+    const usersLimit = usage.users?.limit ?? null;
+
     return (
         <div className="space-y-6">
             <PageHeader
                 title="Billing"
-                description="Your plan, subscription status, and history."
+                description="Your plan, usage, and subscription history."
                 action={
                     <button
                         onClick={load}
@@ -173,7 +265,8 @@ export default function BillingPage() {
                             {expiresAt && (
                                 <p className="mt-3 inline-flex items-center gap-1.5 text-xs text-slate-500">
                                     <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                                    Renews on {expiresAt.toLocaleDateString(undefined, {
+                                    Renews on{" "}
+                                    {expiresAt.toLocaleDateString(undefined, {
                                         year: "numeric",
                                         month: "short",
                                         day: "numeric",
@@ -181,8 +274,8 @@ export default function BillingPage() {
                                     {daysLeft != null && (
                                         <span
                                             className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${daysLeft <= 7
-                                                    ? "bg-rose-50 text-rose-700"
-                                                    : "bg-slate-100 text-slate-600"
+                                                ? "bg-rose-50 text-rose-700"
+                                                : "bg-slate-100 text-slate-600"
                                                 }`}
                                         >
                                             {daysLeft > 0
@@ -195,13 +288,24 @@ export default function BillingPage() {
                         </div>
                     </div>
 
-                    <Link
-                        href="/dashboard/settings/billing"
-                        className="inline-flex h-10 items-center gap-2 self-start rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] lg:self-center"
-                    >
-                        <Zap className="h-4 w-4" />
-                        Manage plan
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-2 lg:self-center">
+                        {activeSub && plan !== "free" && (
+                            <button
+                                onClick={() => setConfirmCancel(true)}
+                                className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                                <XCircle className="h-4 w-4" />
+                                Cancel subscription
+                            </button>
+                        )}
+                        <Link
+                            href="#plans"
+                            className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98]"
+                        >
+                            <Zap className="h-4 w-4" />
+                            Change plan
+                        </Link>
+                    </div>
                 </div>
 
                 {/* Feature list */}
@@ -215,6 +319,150 @@ export default function BillingPage() {
                             {f}
                         </div>
                     ))}
+                </div>
+            </section>
+
+            {/* Usage meters */}
+            <section className="rounded-2xl border border-slate-200/70 bg-white p-6 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
+                <div className="mb-5 flex items-center justify-between">
+                    <div>
+                        <h2 className="text-sm font-semibold text-slate-900">
+                            Usage this period
+                        </h2>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                            How much of your plan you&apos;re using right now.
+                        </p>
+                    </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+                    <UsageMeter
+                        label="Leads"
+                        used={leadsUsed}
+                        limit={leadsLimit}
+                        icon={TrendingUp}
+                        accent="indigo"
+                    />
+                    <UsageMeter
+                        label="Pipelines"
+                        used={pipelinesUsed}
+                        limit={pipelinesLimit}
+                        icon={GitBranch}
+                        accent="violet"
+                    />
+                    <UsageMeter
+                        label="Team members"
+                        used={usersUsed}
+                        limit={usersLimit}
+                        icon={Users}
+                        accent="emerald"
+                    />
+                </div>
+            </section>
+
+            {/* Plan switcher */}
+            <section id="plans" className="scroll-mt-6">
+                <div className="mb-4">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                        Available plans
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                        Switch instantly — you&apos;ll be billed from today.
+                    </p>
+                </div>
+
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+                    {PLAN_ORDER.map((key) => {
+                        const m = PLAN_META[key];
+                        const isCurrent = key === plan;
+                        const isDowngrade =
+                            PLAN_ORDER.indexOf(key) < PLAN_ORDER.indexOf(plan);
+                        const busy = busyPlan === key;
+                        return (
+                            <div
+                                key={key}
+                                className={`relative flex flex-col rounded-2xl border bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03)] transition-all ${isCurrent
+                                    ? "border-indigo-300 ring-2 ring-indigo-500/10"
+                                    : "border-slate-200/70 hover:border-slate-300"
+                                    }`}
+                            >
+                                {isCurrent && (
+                                    <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white shadow-sm">
+                                        Current
+                                    </span>
+                                )}
+                                <div className="flex items-start justify-between">
+                                    <div>
+                                        <div className="flex items-center gap-2">
+                                            <span className={`h-2 w-2 rounded-full ${m.dot}`} />
+                                            <h3 className="text-base font-semibold text-slate-900">
+                                                {m.label}
+                                            </h3>
+                                        </div>
+                                        <p className="mt-1 text-xs text-slate-500">
+                                            {m.description}
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="mt-4 flex items-baseline gap-1">
+                                    <span className="text-2xl font-bold tracking-tight text-slate-900">
+                                        {m.price}
+                                    </span>
+                                    <span className="text-xs text-slate-500">
+                                        {m.period}
+                                    </span>
+                                </div>
+
+                                <ul className="mt-4 flex-1 space-y-2">
+                                    {m.features.map((f) => (
+                                        <li
+                                            key={f}
+                                            className="flex items-start gap-2 text-xs text-slate-600"
+                                        >
+                                            <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                                            {f}
+                                        </li>
+                                    ))}
+                                </ul>
+
+                                <div className="mt-5">
+                                    {isCurrent ? (
+                                        <button
+                                            disabled
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-medium text-slate-400"
+                                        >
+                                            <Check className="h-4 w-4" />
+                                            Current plan
+                                        </button>
+                                    ) : key === "enterprise" ? (
+                                        <a
+                                            href="mailto:sales@example.com"
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
+                                        >
+                                            Contact sales
+                                            <ArrowRight className="h-4 w-4" />
+                                        </a>
+                                    ) : (
+                                        <button
+                                            onClick={() => setConfirmPlan(key)}
+                                            disabled={busy}
+                                            className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm font-medium transition-all active:scale-[0.98] disabled:opacity-60 ${isDowngrade
+                                                ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                                : "bg-slate-900 text-white shadow-sm hover:bg-slate-800"
+                                                }`}
+                                        >
+                                            {busy && (
+                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                            )}
+                                            {isDowngrade ? "Downgrade to" : "Upgrade to"}{" "}
+                                            {m.label}
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
             </section>
 
@@ -325,9 +573,187 @@ export default function BillingPage() {
                 )}
             </section>
 
-            <p className="text-center text-xs text-slate-400">
-                Need to change plans or update payment info? Contact support.
-            </p>
+            {/* Switch-plan confirm dialog */}
+            <ConfirmDialog
+                open={Boolean(confirmPlan)}
+                tone={confirmPlan && PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan) ? "default" : "warning"}
+                title={
+                    confirmPlan
+                        ? `${PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan) ? "Upgrade" : "Downgrade"} to ${PLAN_META[confirmPlan]?.label}?`
+                        : ""
+                }
+                description={
+                    confirmPlan
+                        ? PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
+                            ? `You'll be moved to the ${PLAN_META[confirmPlan].label} plan and billed ${PLAN_META[confirmPlan].price} ${PLAN_META[confirmPlan].period}. You can change back at any time.`
+                            : `You'll move to the ${PLAN_META[confirmPlan].label} plan. Some features and limits will no longer be available.`
+                        : ""
+                }
+                confirmLabel={
+                    busyPlan
+                        ? "Switching…"
+                        : confirmPlan && PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
+                            ? "Upgrade"
+                            : "Downgrade"
+                }
+                loading={busyPlan !== null}
+                onConfirm={() => switchPlan(confirmPlan)}
+                onCancel={() => {
+                    if (busyPlan === null) setConfirmPlan(null);
+                }}
+            />
+
+            {/* Cancel-subscription confirm dialog */}
+            <ConfirmDialog
+                open={confirmCancel}
+                tone="danger"
+                title="Cancel your subscription?"
+                description={`Your ${planMeta.label} subscription will be cancelled at the end of the current period${expiresAt
+                        ? ` (${expiresAt.toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                        })})`
+                        : ""
+                    }. You'll keep access until then, then drop to the Free plan.`}
+                confirmLabel={cancelling ? "Cancelling…" : "Cancel subscription"}
+                cancelLabel="Keep subscription"
+                loading={cancelling}
+                onConfirm={cancelSubscription}
+                onCancel={() => {
+                    if (!cancelling) setConfirmCancel(false);
+                }}
+            />
+        </div>
+    );
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Circular usage meter
+   ────────────────────────────────────────────────────────────── */
+const METER_ACCENTS = {
+    indigo: { stroke: "#6366f1", ring: "ring-indigo-100", bg: "bg-indigo-50", icon: "text-indigo-600" },
+    violet: { stroke: "#8b5cf6", ring: "ring-violet-100", bg: "bg-violet-50", icon: "text-violet-600" },
+    emerald: { stroke: "#10b981", ring: "ring-emerald-100", bg: "bg-emerald-50", icon: "text-emerald-600" },
+};
+
+function UsageMeter({ label, used, limit, icon: Icon, accent = "indigo" }) {
+    const a = METER_ACCENTS[accent];
+    const hasLimit = limit != null && Number.isFinite(Number(limit)) && Number(limit) > 0;
+    const pct = hasLimit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+    const unlimited = !hasLimit;
+    const nearLimit = hasLimit && pct >= 85;
+    const atLimit = hasLimit && pct >= 100;
+
+    // SVG geometry
+    const size = 84;
+    const stroke = 8;
+    const radius = (size - stroke) / 2;
+    const circumference = 2 * Math.PI * radius;
+    const dash = (pct / 100) * circumference;
+
+    return (
+        <div className="flex items-center gap-4">
+            <div className="relative shrink-0" style={{ width: size, height: size }}>
+                <svg
+                    width={size}
+                    height={size}
+                    viewBox={`0 0 ${size} ${size}`}
+                    className="-rotate-90"
+                >
+                    {/* Track */}
+                    <circle
+                        cx={size / 2}
+                        cy={size / 2}
+                        r={radius}
+                        fill="none"
+                        stroke="#e2e8f0"
+                        strokeWidth={stroke}
+                    />
+                    {/* Progress */}
+                    {!unlimited && (
+                        <circle
+                            cx={size / 2}
+                            cy={size / 2}
+                            r={radius}
+                            fill="none"
+                            stroke={atLimit ? "#e11d48" : nearLimit ? "#f59e0b" : a.stroke}
+                            strokeWidth={stroke}
+                            strokeLinecap="round"
+                            strokeDasharray={`${dash} ${circumference - dash}`}
+                            className="transition-all duration-500"
+                        />
+                    )}
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center">
+                    {unlimited ? (
+                        <>
+                            <span className="text-lg font-bold text-slate-900">
+                                ∞
+                            </span>
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                                {used} used
+                            </span>
+                        </>
+                    ) : (
+                        <>
+                            <span
+                                className={`text-lg font-bold tabular-nums ${atLimit
+                                    ? "text-rose-600"
+                                    : nearLimit
+                                        ? "text-amber-600"
+                                        : "text-slate-900"
+                                    }`}
+                            >
+                                {pct}%
+                            </span>
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                                used
+                            </span>
+                        </>
+                    )}
+                </div>
+            </div>
+
+            <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                    <div
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${a.bg} ring-1 ${a.ring}`}
+                    >
+                        <Icon className={`h-3.5 w-3.5 ${a.icon}`} />
+                    </div>
+                    <p className="truncate text-sm font-medium text-slate-900">
+                        {label}
+                    </p>
+                </div>
+                <p className="mt-1 text-xs text-slate-500">
+                    {unlimited ? (
+                        <>
+                            <span className="font-semibold text-slate-900">{used}</span>{" "}
+                            used · <span className="text-slate-400">unlimited</span>
+                        </>
+                    ) : (
+                        <>
+                            <span className="font-semibold text-slate-900">{used}</span>{" "}
+                            of{" "}
+                            <span className="font-semibold text-slate-900">{limit}</span>{" "}
+                            used
+                        </>
+                    )}
+                </p>
+                {atLimit && (
+                    <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-rose-600">
+                        <AlertTriangle className="h-3 w-3" />
+                        Limit reached
+                    </p>
+                )}
+                {!atLimit && nearLimit && (
+                    <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-amber-600">
+                        <AlertTriangle className="h-3 w-3" />
+                        Almost full
+                    </p>
+                )}
+            </div>
         </div>
     );
 }
@@ -394,11 +820,12 @@ function BillingSkeleton() {
                 <div className="h-4 w-72 animate-pulse rounded bg-slate-100" />
             </div>
             <div className="h-56 animate-pulse rounded-2xl border border-slate-200/70 bg-white" />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="h-48 animate-pulse rounded-2xl border border-slate-200/70 bg-white" />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
                 {Array.from({ length: 3 }).map((_, i) => (
                     <div
                         key={i}
-                        className="h-32 animate-pulse rounded-2xl border border-slate-200/70 bg-white"
+                        className="h-64 animate-pulse rounded-2xl border border-slate-200/70 bg-white"
                     />
                 ))}
             </div>

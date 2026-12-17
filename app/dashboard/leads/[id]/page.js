@@ -26,7 +26,10 @@ import {
     RefreshCw,
     Tag as TagIcon,
     Check,
+    Pencil,
 } from "lucide-react";
+import ConfirmDialog from "@/components/ConfirmDialog";
+import { useToast } from "@/components/Toast";
 
 /* ── Meta ────────────────────────────────────────────────── */
 const STATUSES = ["new", "contacted", "qualified", "proposal", "won", "lost"];
@@ -70,6 +73,7 @@ function timeAgo(date) {
 export default function LeadDetailPage() {
     const { id } = useParams();
     const router = useRouter();
+    const toast = useToast();
 
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -78,6 +82,7 @@ export default function LeadDetailPage() {
     const [assigning, setAssigning] = useState(false);
     const [updatingStatus, setUpdatingStatus] = useState(false);
     const [deleting, setDeleting] = useState(false);
+    const [confirmDelete, setConfirmDelete] = useState(false);
     const [logging, setLogging] = useState(false);
 
     const [activityType, setActivityType] = useState("note");
@@ -161,9 +166,10 @@ export default function LeadDetailPage() {
             });
             const json = await res.json();
             if (!json.success) throw new Error(json.message || "Failed to assign");
+            toast.success("Lead reassigned");
             await load();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to assign");
         } finally {
             setAssigning(false);
         }
@@ -179,9 +185,10 @@ export default function LeadDetailPage() {
             });
             const json = await res.json();
             if (!json.success) throw new Error(json.message || "Failed to update status");
+            toast.success("Status updated");
             await load();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to update status");
         } finally {
             setUpdatingStatus(false);
         }
@@ -202,7 +209,7 @@ export default function LeadDetailPage() {
             setContent("");
             await load();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to log activity");
         } finally {
             setLogging(false);
         }
@@ -232,9 +239,10 @@ export default function LeadDetailPage() {
             if (!json.success) throw new Error(json.message || "Failed to add task");
             setTaskTitle("");
             setTaskDue("");
+            toast.success("Task added");
             await load();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to add task");
         } finally {
             setSavingTask(false);
         }
@@ -250,9 +258,10 @@ export default function LeadDetailPage() {
             });
             const json = await res.json();
             if (!json.success) throw new Error(json.message || "Failed to complete task");
+            toast.success("Task completed");
             await load();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to complete task");
         } finally {
             setCompletingTaskId(null);
         }
@@ -281,22 +290,27 @@ export default function LeadDetailPage() {
                 setLeadTags((prev) => [...prev, tag]);
             }
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to update tags");
         } finally {
             setTagBusyId(null);
         }
     }
 
     async function remove() {
-        if (!confirm("Delete this lead? This cannot be undone.")) return;
         setDeleting(true);
         try {
             const res = await fetch(`/api/leads/${id}`, { method: "DELETE" });
-            const json = await res.json();
-            if (!json.success) throw new Error(json.message || "Failed to delete");
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || json.success === false) {
+                throw new Error(json.message || "Failed to delete");
+            }
+            toast.success("Lead deleted");
+            setConfirmDelete(false);
             router.push("/dashboard/leads");
+            router.refresh();
         } catch (e) {
-            alert(e.message);
+            toast.error(e.message || "Failed to delete");
+        } finally {
             setDeleting(false);
         }
     }
@@ -328,6 +342,7 @@ export default function LeadDetailPage() {
     if (!data) return null;
 
     const { lead, activities, tasks, attachments, assignableUsers = [] } = data;
+    const fullName = `${lead.first_name || ""} ${lead.last_name || ""}`.trim() || "this lead";
     const initials =
         `${lead.first_name?.[0] || ""}${lead.last_name?.[0] || ""}`.toUpperCase() || "?";
     const sm = STATUS_META[lead.status] || STATUS_META.new;
@@ -430,18 +445,28 @@ export default function LeadDetailPage() {
                                         )}
                                     </div>
                                 </div>
-                                <button
-                                    onClick={remove}
-                                    disabled={deleting}
-                                    className="inline-flex items-center gap-1.5 self-start rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                                >
-                                    {deleting ? (
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : (
-                                        <Trash2 className="h-3.5 w-3.5" />
-                                    )}
-                                    Delete
-                                </button>
+
+                                <div className="flex items-center gap-2 self-start">
+                                    <Link
+                                        href={`/dashboard/leads/${id}/edit`}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700"
+                                    >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                        Edit
+                                    </Link>
+                                    <button
+                                        onClick={() => setConfirmDelete(true)}
+                                        disabled={deleting}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                                    >
+                                        {deleting ? (
+                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                            <Trash2 className="h-3.5 w-3.5" />
+                                        )}
+                                        Delete
+                                    </button>
+                                </div>
                             </div>
                         </div>
 
@@ -740,8 +765,8 @@ export default function LeadDetailPage() {
                                                 disabled={done || busy}
                                                 aria-label={done ? "Completed" : "Mark complete"}
                                                 className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all ${done
-                                                        ? "border-emerald-500 bg-emerald-500 text-white"
-                                                        : "border-slate-300 bg-white hover:border-emerald-500 hover:bg-emerald-50"
+                                                    ? "border-emerald-500 bg-emerald-500 text-white"
+                                                    : "border-slate-300 bg-white hover:border-emerald-500 hover:bg-emerald-50"
                                                     } disabled:cursor-default`}
                                             >
                                                 {busy ? (
@@ -754,8 +779,8 @@ export default function LeadDetailPage() {
                                             <div className="min-w-0 flex-1">
                                                 <p
                                                     className={`text-sm font-medium ${done
-                                                            ? "text-slate-400 line-through"
-                                                            : "text-slate-900"
+                                                        ? "text-slate-400 line-through"
+                                                        : "text-slate-900"
                                                         }`}
                                                 >
                                                     {t.title}
@@ -875,6 +900,17 @@ export default function LeadDetailPage() {
                     </section>
                 </aside>
             </div>
+
+            <ConfirmDialog
+                open={confirmDelete}
+                tone="danger"
+                title={`Delete ${fullName}?`}
+                description="This will permanently remove the lead, its activity history, tasks, and attachments. This action cannot be undone."
+                confirmLabel={deleting ? "Deleting…" : "Delete lead"}
+                loading={deleting}
+                onConfirm={remove}
+                onCancel={() => setConfirmDelete(false)}
+            />
         </div>
     );
 }
