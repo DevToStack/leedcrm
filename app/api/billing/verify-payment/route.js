@@ -1,3 +1,4 @@
+// app/api/billing/verify-payment/route.js
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
@@ -20,8 +21,7 @@ export async function POST(req) {
     if (!orderId)
         return NextResponse.json({ success: false, message: "Missing orderId" }, { status: 400 });
 
-    // Look up our pending order
-    const rows = await db.query(
+    const [rows] = await db.execute(
         `SELECT * FROM payment_orders WHERE order_id = ? AND tenant_id = ? LIMIT 1`,
         [orderId, user.tenant_id]
     );
@@ -33,7 +33,6 @@ export async function POST(req) {
         return NextResponse.json({ success: true, alreadyProcessed: true });
     }
 
-    // Verify with Ashfree (server-side, trusted)
     let ashfreeOrder;
     try {
         ashfreeOrder = await getOrder(orderId);
@@ -49,41 +48,49 @@ export async function POST(req) {
         );
     }
 
-    // Mark paid + switch plan atomically
+    // Manual transaction using a dedicated connection
+    const conn = await db.getConnection();
     try {
-        await db.transaction(async (conn) => {
-            // Idempotency guard
-            const [upd] = await conn.execute(
-                `UPDATE payment_orders SET status = 'PAID', paid_at = NOW()
-          WHERE order_id = ? AND status = 'PENDING'`,
-                [orderId]
-            );
-            if (upd.affectedRows === 0) return; // already processed
+        await conn.beginTransaction();
 
-            await conn.execute(
-                `UPDATE subscriptions SET status = 'cancelled'
-          WHERE tenant_id = ? AND status = 'active'`,
-                [user.tenant_id]
-            );
+        // Idempotency guard
+        const [upd] = await conn.execute(
+            `UPDATE payment_orders SET status = 'PAID', paid_at = NOW()
+        WHERE order_id = ? AND status = 'PENDING'`,
+            [orderId]
+        );
+        if (upd.affectedRows === 0) {
+            await conn.commit();
+            return NextResponse.json({ success: true, alreadyProcessed: true });
+        }
 
-            const d = new Date();
-            d.setDate(d.getDate() + PERIOD_DAYS);
+        await conn.execute(
+            `UPDATE subscriptions SET status = 'cancelled'
+        WHERE tenant_id = ? AND status = 'active'`,
+            [user.tenant_id]
+        );
 
-            await conn.execute(
-                `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
-         VALUES (?, ?, 'active', ?)`,
-                [user.tenant_id, orderRow.plan, d]
-            );
+        const d = new Date();
+        d.setDate(d.getDate() + PERIOD_DAYS);
 
-            await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
-                orderRow.plan,
-                user.tenant_id,
-            ]);
-        });
+        await conn.execute(
+            `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
+       VALUES (?, ?, 'active', ?)`,
+            [user.tenant_id, orderRow.plan, d]
+        );
 
+        await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
+            orderRow.plan,
+            user.tenant_id,
+        ]);
+
+        await conn.commit();
         return NextResponse.json({ success: true, plan: orderRow.plan });
     } catch (e) {
+        await conn.rollback();
         console.error("DB transaction error:", e);
         return NextResponse.json({ success: false, message: "Failed to apply plan" }, { status: 500 });
+    } finally {
+        conn.release();
     }
 }
