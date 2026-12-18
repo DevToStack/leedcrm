@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { getLimitsForPlan, PLAN_LIMITS } from "@/lib/plans";
+import { getLimitsForPlan, PLAN_LIMITS } from "@/lib/planConstants";
 
 function scalar(rows, key) {
     if (!rows || !rows.length) return 0;

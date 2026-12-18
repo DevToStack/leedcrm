@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useToast } from "@/components/Toast";
-import { PLAN_PRICES } from "@/lib/plans";
+import { PLAN_PRICES } from "@/lib/planConstants";
 
 /* ──────────────────────────────────────────────────────────────
    Ashfree SDK loader — lazy, avoids bloating initial bundle
