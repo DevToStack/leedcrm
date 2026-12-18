@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { PLAN_ORDER, PLAN_PRICES } from "@/lib/plans";
+import { PLAN_ORDER, PLAN_PRICES } from "@/lib/planConstants";
 import { createOrder } from "@/lib/ashfree";
 
 export async function POST(req) {
