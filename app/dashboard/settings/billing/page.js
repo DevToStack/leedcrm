@@ -24,9 +24,29 @@ import {
 } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useToast } from "@/components/Toast";
+import { PLAN_PRICES } from "@/lib/plans";
 
 /* ──────────────────────────────────────────────────────────────
-   Plan catalogue (display) — matches lib/plans.js PLAN_LIMITS
+   Ashfree SDK loader — lazy, avoids bloating initial bundle
+   ────────────────────────────────────────────────────────────── */
+async function loadAshfree() {
+    if (typeof window === "undefined") return null;
+    if (window.Cashfree) return window.Cashfree;
+
+    await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
+        s.async = true;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Failed to load payment SDK"));
+        document.body.appendChild(s);
+    });
+
+    return window.Cashfree;
+}
+
+/* ──────────────────────────────────────────────────────────────
+   Plan catalogue (display) — prices derived from lib/plans.js
    ────────────────────────────────────────────────────────────── */
 const PLAN_META = {
     free: {
@@ -34,7 +54,6 @@ const PLAN_META = {
         tone: "bg-slate-100 text-slate-700 ring-slate-200",
         dot: "bg-slate-500",
         description: "Get started with the essentials.",
-        price: "₹0",
         period: "forever",
         features: [
             "1 owner + 1 agent",
@@ -52,7 +71,6 @@ const PLAN_META = {
         tone: "bg-sky-50 text-sky-700 ring-sky-200",
         dot: "bg-sky-500",
         description: "For small teams getting organized.",
-        price: "₹199",
         period: "per month",
         features: [
             "1 owner + 2 agents",
@@ -69,7 +87,6 @@ const PLAN_META = {
         tone: "bg-indigo-50 text-indigo-700 ring-indigo-200",
         dot: "bg-indigo-500",
         description: "For growing teams that need more room.",
-        price: "₹799",
         period: "per month",
         features: [
             "1 owner + 5 agents",
@@ -87,7 +104,6 @@ const PLAN_META = {
         tone: "bg-violet-50 text-violet-700 ring-violet-200",
         dot: "bg-violet-500",
         description: "For larger organizations with custom needs.",
-        price: "Custom",
         period: "contact us",
         features: [
             "1 owner + 15 agents",
@@ -102,6 +118,14 @@ const PLAN_META = {
 };
 
 const PLAN_ORDER = ["free", "starter", "pro", "enterprise"];
+
+// Derive display price from the single source of truth (lib/plans.js)
+function priceLabel(key) {
+    if (key === "enterprise") return "Custom";
+    const amount = PLAN_PRICES?.[key];
+    if (amount == null) return "—";
+    return `₹${amount}`;
+}
 
 const STATUS_META = {
     active: { label: "Active", icon: CheckCircle2, tone: "text-emerald-700 bg-emerald-50 ring-emerald-200" },
@@ -119,6 +143,7 @@ export default function BillingPage() {
     const [error, setError] = useState("");
 
     const [busyPlan, setBusyPlan] = useState(null);
+    const [paymentInFlight, setPaymentInFlight] = useState(false);
     const [confirmPlan, setConfirmPlan] = useState(null);
     const [confirmCancel, setConfirmCancel] = useState(false);
     const [cancelling, setCancelling] = useState(false);
@@ -142,10 +167,37 @@ export default function BillingPage() {
         load();
     }, [load]);
 
+    // Handle return-from-redirect (if Ashfree ever redirects instead of modal)
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const orderId = params.get("order_id");
+        if (!orderId) return;
+
+        (async () => {
+            try {
+                const res = await fetch("/api/billing/verify-payment", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ orderId }),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (json.success) toast.success("Payment confirmed");
+                else toast.error(json.message || "Payment not confirmed");
+            } catch (e) {
+                toast.error(e.message || "Payment verification failed");
+            } finally {
+                window.history.replaceState({}, "", window.location.pathname);
+                await load();
+            }
+        })();
+    }, [load, toast]);
+
     async function switchPlan(targetPlan) {
         if (!confirmPlan) return;
         setBusyPlan(targetPlan);
+
         try {
+            // Step 1: Create order on server
             const res = await fetch("/api/billing/subscribe", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -155,13 +207,60 @@ export default function BillingPage() {
             if (!res.ok || json.success === false) {
                 throw new Error(json.message || "Failed to switch plan");
             }
-            toast.success(`Switched to ${PLAN_META[targetPlan]?.label || targetPlan}`);
-            setConfirmPlan(null);
+
+            // Step 2: Free plan → done immediately
+            if (!json.requiresPayment) {
+                toast.success(`Switched to ${PLAN_META[targetPlan]?.label || targetPlan}`);
+                setConfirmPlan(null);
+                await load();
+                return;
+            }
+
+            // Step 3: Paid plan → open Ashfree checkout
+            setConfirmPlan(null); // close our confirm dialog before opening checkout
+            setPaymentInFlight(true);
+
+            const Cashfree = await loadAshfree();
+            if (!Cashfree) throw new Error("Payment SDK failed to load");
+
+            const cashfree = Cashfree({
+                mode: process.env.NEXT_PUBLIC_ASHFREE_MODE || "sandbox",
+            });
+
+            const checkoutResult = await cashfree.checkout({
+                paymentSessionId: json.paymentSessionId,
+                redirectTarget: "_modal",
+            });
+
+            if (checkoutResult?.error) {
+                throw new Error(
+                    checkoutResult.error.message || "Payment was not completed"
+                );
+            }
+
+            // Step 4: Verify server-side (never trust client result alone)
+            const vRes = await fetch("/api/billing/verify-payment", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ orderId: json.orderId }),
+            });
+            const vJson = await vRes.json().catch(() => ({}));
+
+            if (!vRes.ok || vJson.success === false) {
+                throw new Error(vJson.message || "Payment verification failed");
+            }
+
+            toast.success(
+                `Upgraded to ${PLAN_META[targetPlan]?.label || targetPlan}`
+            );
             await load();
         } catch (e) {
             toast.error(e.message || "Failed to switch plan");
+            // Reload to reflect true state (payment may or may not have gone through)
+            await load();
         } finally {
             setBusyPlan(null);
+            setPaymentInFlight(false);
         }
     }
 
@@ -204,6 +303,8 @@ export default function BillingPage() {
     const pipelinesLimit = usage.pipelines?.limit ?? null;
     const usersUsed = Number(usage.users?.used ?? 0);
     const usersLimit = usage.users?.limit ?? null;
+
+    const anyBusy = busyPlan !== null || paymentInFlight;
 
     return (
         <div className="space-y-6">
@@ -367,7 +468,7 @@ export default function BillingPage() {
                         Available plans
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                        Switch instantly — you&apos;ll be billed from today.
+                        Upgrades are processed through secure payment. Downgrades apply instantly.
                     </p>
                 </div>
 
@@ -378,6 +479,7 @@ export default function BillingPage() {
                         const isDowngrade =
                             PLAN_ORDER.indexOf(key) < PLAN_ORDER.indexOf(plan);
                         const busy = busyPlan === key;
+                        const disabled = anyBusy || isCurrent;
                         return (
                             <div
                                 key={key}
@@ -407,7 +509,7 @@ export default function BillingPage() {
 
                                 <div className="mt-4 flex items-baseline gap-1">
                                     <span className="text-2xl font-bold tracking-tight text-slate-900">
-                                        {m.price}
+                                        {priceLabel(key)}
                                     </span>
                                     <span className="text-xs text-slate-500">
                                         {m.period}
@@ -446,13 +548,13 @@ export default function BillingPage() {
                                     ) : (
                                         <button
                                             onClick={() => setConfirmPlan(key)}
-                                            disabled={busy}
+                                            disabled={disabled}
                                             className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm font-medium transition-all active:scale-[0.98] disabled:opacity-60 ${isDowngrade
                                                 ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
                                                 : "bg-slate-900 text-white shadow-sm hover:bg-slate-800"
                                                 }`}
                                         >
-                                            {busy && (
+                                            {(busy || paymentInFlight) && (
                                                 <Loader2 className="h-4 w-4 animate-spin" />
                                             )}
                                             {isDowngrade ? "Downgrade to" : "Upgrade to"}{" "}
@@ -585,15 +687,15 @@ export default function BillingPage() {
                 description={
                     confirmPlan
                         ? PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
-                            ? `You'll be moved to the ${PLAN_META[confirmPlan].label} plan and billed ${PLAN_META[confirmPlan].price} ${PLAN_META[confirmPlan].period}. You can change back at any time.`
+                            ? `You'll be taken to a secure payment page to pay ${priceLabel(confirmPlan)} ${PLAN_META[confirmPlan].period}. Your plan activates as soon as payment is confirmed.`
                             : `You'll move to the ${PLAN_META[confirmPlan].label} plan. Some features and limits will no longer be available.`
                         : ""
                 }
                 confirmLabel={
                     busyPlan
-                        ? "Switching…"
+                        ? "Processing…"
                         : confirmPlan && PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
-                            ? "Upgrade"
+                            ? "Continue to payment"
                             : "Downgrade"
                 }
                 loading={busyPlan !== null}
@@ -609,12 +711,12 @@ export default function BillingPage() {
                 tone="danger"
                 title="Cancel your subscription?"
                 description={`Your ${planMeta.label} subscription will be cancelled at the end of the current period${expiresAt
-                        ? ` (${expiresAt.toLocaleDateString(undefined, {
-                            year: "numeric",
-                            month: "short",
-                            day: "numeric",
-                        })})`
-                        : ""
+                    ? ` (${expiresAt.toLocaleDateString(undefined, {
+                        year: "numeric",
+                        month: "short",
+                        day: "numeric",
+                    })})`
+                    : ""
                     }. You'll keep access until then, then drop to the Free plan.`}
                 confirmLabel={cancelling ? "Cancelling…" : "Cancel subscription"}
                 cancelLabel="Keep subscription"

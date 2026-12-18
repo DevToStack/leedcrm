@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
+import crypto from "crypto";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { PLAN_ORDER } from "@/lib/plans";
-
-const ALLOWED_PLANS = PLAN_ORDER;
-const PERIOD_DAYS = 30;
+import { PLAN_ORDER, PLAN_PRICES } from "@/lib/plans";
+import { createOrder } from "@/lib/ashfree";
 
 export async function POST(req) {
     const user = await getCurrentUser();
@@ -14,65 +13,87 @@ export async function POST(req) {
         user.role === "admin" ||
         user.role === "owner" ||
         user.permissions?.includes?.("billing.manage");
-    if (!isPrivileged) {
+    if (!isPrivileged)
         return NextResponse.json(
             { success: false, message: "You don't have permission to change plans" },
             { status: 403 }
         );
-    }
 
     let body;
     try {
         body = await req.json();
     } catch {
-        return NextResponse.json(
-            { success: false, message: "Invalid request body" },
-            { status: 400 }
-        );
+        return NextResponse.json({ success: false, message: "Invalid body" }, { status: 400 });
     }
 
     const plan = String(body?.plan || "").toLowerCase();
-    if (!ALLOWED_PLANS.includes(plan)) {
-        return NextResponse.json(
-            { success: false, message: "Invalid plan" },
-            { status: 400 }
-        );
+    if (!PLAN_ORDER.includes(plan))
+        return NextResponse.json({ success: false, message: "Invalid plan" }, { status: 400 });
+
+    const amount = PLAN_PRICES[plan];
+
+    // Free plan: switch directly (no payment)
+    if (plan === "free" || amount === 0) {
+        try {
+            await db.transaction(async (conn) => {
+                await conn.execute(
+                    `UPDATE subscriptions SET status = 'cancelled'
+            WHERE tenant_id = ? AND status = 'active'`,
+                    [user.tenant_id]
+                );
+                await conn.execute(
+                    `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
+           VALUES (?, ?, 'active', NULL)`,
+                    [user.tenant_id, plan]
+                );
+                await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
+                    plan,
+                    user.tenant_id,
+                ]);
+            });
+            return NextResponse.json({ success: true, plan, requiresPayment: false });
+        } catch (e) {
+            console.error("Free plan switch error:", e);
+            return NextResponse.json({ success: false, message: "Failed" }, { status: 500 });
+        }
     }
 
+    // Paid plan: create Ashfree order
     try {
-        // 1. Cancel any currently active subscription
+        const orderId = `ord_${user.tenant_id}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+
+        const order = await createOrder({
+            orderId,
+            amount,
+            customer: {
+                id: String(user.id),
+                name: user.name || "Customer",
+                email: user.email,
+                phone: user.phone,
+            },
+            note: `Plan upgrade to ${plan} for tenant ${user.tenant_id}`,
+        });
+
+        // Persist pending order so verify route can look it up
         await db.execute(
-            `UPDATE subscriptions
-                SET status = 'cancelled'
-              WHERE tenant_id = ? AND status = 'active'`,
-            [user.tenant_id]
+            `INSERT INTO payment_orders
+         (order_id, tenant_id, user_id, plan, amount, status, created_at)
+       VALUES (?, ?, ?, ?, ?, 'PENDING', NOW())`,
+            [orderId, user.tenant_id, user.id, plan, amount]
         );
 
-        // 2. Insert the new subscription
-        let expiresAt = null;
-        if (plan !== "free") {
-            const d = new Date();
-            d.setDate(d.getDate() + PERIOD_DAYS);
-            expiresAt = d;
-        }
-
-        await db.execute(
-            `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
-             VALUES (?, ?, 'active', ?)`,
-            [user.tenant_id, plan, expiresAt]
-        );
-
-        // 3. Update the tenant's plan column
-        await db.execute(
-            "UPDATE tenants SET plan = ? WHERE id = ?",
-            [plan, user.tenant_id]
-        );
-
-        return NextResponse.json({ success: true, plan });
-    } catch (error) {
-        console.error("Subscribe API error:", error);
+        return NextResponse.json({
+            success: true,
+            requiresPayment: true,
+            orderId,
+            paymentSessionId: order.payment_session_id,
+            amount,
+            plan,
+        });
+    } catch (e) {
+        console.error("Ashfree create order error:", e);
         return NextResponse.json(
-            { success: false, message: "Failed to switch plan" },
+            { success: false, message: "Failed to initiate payment" },
             { status: 500 }
         );
     }
