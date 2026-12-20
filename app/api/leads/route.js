@@ -2,7 +2,7 @@
 import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { checkCanAddLead } from "@/lib/plans";
+import { reserveLeads, releaseLeads } from "@/lib/plans";
 
 function canViewAllLeads(user) {
     return (
@@ -183,9 +183,9 @@ export async function POST(request) {
         status,
     } = body;
 
-    if (!first_name && !last_name && !email) {
+    if (!first_name || !String(first_name).trim()) {
         return NextResponse.json(
-            { success: false, message: "At least a name or email is required." },
+            { success: false, message: "Name is required." },
             { status: 400 }
         );
     }
@@ -209,11 +209,9 @@ export async function POST(request) {
         );
     }
 
-    const blocked = await checkCanAddLead(pipelineId);
-    if (blocked) {
-        return NextResponse.json({ success: false, ...blocked }, { status: 403 });
-    }
+    // (pipeline check stays exactly as-is — lines before this are unchanged)
 
+    // ── Resolve stage (unchanged) ──
     let resolvedStageKey = (stage_key || status || "")
         .toString()
         .trim()
@@ -246,35 +244,80 @@ export async function POST(request) {
 
     const clean = (v) => (v === undefined || v === "" ? null : v);
 
-    // Mirror stage_key into legacy `status` column to satisfy NOT NULL
-    const [result] = await db.execute(
-        `INSERT INTO leads
-            (tenant_id, pipeline_id, stage_key, status, assigned_to, created_by,
-             first_name, last_name, email, phone, company, job_title,
-             source, priority, value, notes)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [
-            user.tenant_id,
-            pipelineId,
-            resolvedStageKey,
-            resolvedStageKey,
-            clean(assigned_to),
-            user.id,
-            clean(first_name),
-            clean(last_name),
-            clean(email),
-            clean(phone),
-            clean(company),
-            clean(job_title),
-            clean(source),
-            priority || "medium",
-            Number(value) || 0,
-            clean(notes),
-        ]
-    );
+    // ── Transaction: reserve slot + insert lead ──
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
 
-    return NextResponse.json(
-        { success: true, id: result.insertId },
-        { status: 201 }
-    );
+        const reserved = await reserveLeads(conn, user.tenant_id, 1);
+        if (!reserved.ok) {
+            await conn.rollback();
+            if (reserved.code === "LEAD_LIMIT") {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        code: "LEAD_LIMIT",
+                        message: `Your ${reserved.plan} plan allows ${reserved.limit.toLocaleString()} leads per month. You've used all of them this cycle. Upgrade for more, or wait until your cycle resets.`,
+                        plan: reserved.plan,
+                        limit: reserved.limit,
+                        current: reserved.current,
+                        requested: reserved.requested,
+                    },
+                    { status: 403 }
+                );
+            }
+            // NO_SUBSCRIPTION
+            return NextResponse.json(
+                { success: false, message: "No active subscription." },
+                { status: 403 }
+            );
+        }
+
+        const [result] = await conn.execute(
+            `INSERT INTO leads
+                (tenant_id, pipeline_id, stage_key, status, assigned_to, created_by,
+                 first_name, last_name, email, phone, company, job_title,
+                 source, priority, value, notes, cycle_started_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            [
+                user.tenant_id,
+                pipelineId,
+                resolvedStageKey,
+                resolvedStageKey,
+                clean(assigned_to),
+                user.id,
+                clean(first_name),
+                clean(last_name),
+                clean(email),
+                clean(phone),
+                clean(company),
+                clean(job_title),
+                clean(source),
+                priority || "medium",
+                Number(value) || 0,
+                clean(notes),
+                reserved.cycleStartedAt,
+            ]
+        );
+
+        await conn.commit();
+        return NextResponse.json(
+            { success: true, id: result.insertId },
+            { status: 201 }
+        );
+    } catch (e) {
+        await conn.rollback();
+        // If the INSERT failed after a successful reserve, refund the slot
+        if (e?.__reserved) {
+            try {
+                await releaseLeads(conn, user.tenant_id, 1);
+            } catch { /* best-effort */ }
+        }
+        return NextResponse.json(
+            { success: false, message: e.message || "Failed to create lead" },
+            { status: 500 }
+        );
+    } finally {
+        conn.release();
+    }
 }

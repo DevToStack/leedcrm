@@ -3,7 +3,7 @@ import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { checkCanAddLead } from "@/lib/plans";
+import { reserveLeads, releaseLeads, getLeadUsage } from "@/lib/plans";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 const MAX_ROWS = 2000;
@@ -293,9 +293,12 @@ export async function POST(request) {
 
     // If dry run, stop here and return the validation report
     if (dryRun) {
+        const usage = await getLeadUsage(user.tenant_id);
         return NextResponse.json({
             success: true,
             dryRun: true,
+            usage,
+            willExceed: usage ? validRows.length > usage.remaining : false,
             summary: {
                 total: results.length,
                 valid: validRows.length,
@@ -323,39 +326,49 @@ export async function POST(request) {
         );
     }
 
-    // ── Plan limit check: count how many we can still add ──
-    // checkCanAddLead counts tenant-wide and returns a limit error at
-    // maxLeads. We need to check if validRows.length fits within the
-    // remaining allowance.
-    const firstValidPipeline = validRows[0].data.pipeline_id;
-    const blocked = await checkCanAddLead(firstValidPipeline);
-    if (blocked && blocked.code === "LEAD_LIMIT") {
-        const remaining = Math.max(0, blocked.limit - blocked.current);
-        if (remaining < validRows.length) {
-            return NextResponse.json(
-                {
-                    success: false,
-                    message: `Your ${blocked.plan} plan allows ${blocked.limit.toLocaleString()} leads total. You have ${blocked.current.toLocaleString()} and are trying to import ${validRows.length}. Only ${remaining} more can be added.`,
-                    summary: {
-                        total: results.length,
-                        valid: validRows.length,
-                        invalid: invalidRows.length,
-                        warnings: results.reduce((n, r) => n + r.warnings.length, 0),
+
+
+    // ── Reserve + insert in a single transaction ──
+    const conn = await db.getConnection();
+    let reserved;
+    try {
+        await conn.beginTransaction();
+
+        reserved = await reserveLeads(conn, user.tenant_id, validRows.length);
+        if (!reserved.ok) {
+            await conn.rollback();
+            if (reserved.code === "LEAD_LIMIT") {
+                const remaining = Math.max(0, reserved.limit - reserved.current);
+                return NextResponse.json(
+                    {
+                        success: false,
+                        code: "LEAD_LIMIT",
+                        message: `Your ${reserved.plan} plan allows ${reserved.limit.toLocaleString()} leads per month. You have ${reserved.current.toLocaleString()} used this cycle (${remaining} remaining). You're importing ${validRows.length}. Reduce the import or wait for your cycle to reset.`,
+                        plan: reserved.plan,
+                        limit: reserved.limit,
+                        current: reserved.current,
+                        remaining,
+                        requested: validRows.length,
+                        summary: {
+                            total: results.length,
+                            valid: validRows.length,
+                            invalid: invalidRows.length,
+                            warnings: results.reduce((n, r) => n + r.warnings.length, 0),
+                        },
+                        rows: results,
                     },
-                    rows: results,
-                },
+                    { status: 403 }
+                );
+            }
+            return NextResponse.json(
+                { success: false, message: "No active subscription." },
                 { status: 403 }
             );
         }
-    }
 
-    // ── Insert in a transaction ──
-    const inserted = [];
-    const failed = [];
+        const inserted = [];
+        const failed = [];
 
-    const conn = await db.getConnection();
-    try {
-        await conn.beginTransaction();
         for (const r of validRows) {
             const d = r.data;
             try {
@@ -363,8 +376,8 @@ export async function POST(request) {
                     `INSERT INTO leads
                         (tenant_id, pipeline_id, stage_key, status, assigned_to, created_by,
                          first_name, last_name, email, phone, company, job_title,
-                         source, priority, value, notes)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+                         source, priority, value, notes, cycle_started_at)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
                     [
                         user.tenant_id,
                         d.pipeline_id,
@@ -382,6 +395,7 @@ export async function POST(request) {
                         d.priority,
                         d.value,
                         d.notes,
+                        reserved.cycleStartedAt,
                     ]
                 );
                 inserted.push({ rowNumber: r.rowNumber, id: res.insertId });
@@ -392,7 +406,28 @@ export async function POST(request) {
                 });
             }
         }
+
+        // Refund slots for rows that failed to insert
+        if (failed.length > 0) {
+            await releaseLeads(conn, user.tenant_id, failed.length);
+        }
+
         await conn.commit();
+
+        return NextResponse.json({
+            success: true,
+            summary: {
+                total: results.length,
+                valid: validRows.length,
+                invalid: invalidRows.length,
+                inserted: inserted.length,
+                failed: failed.length,
+                warnings: results.reduce((n, r) => n + r.warnings.length, 0),
+            },
+            inserted,
+            failed,
+            rows: results,
+        });
     } catch (e) {
         await conn.rollback();
         return NextResponse.json(
@@ -402,19 +437,4 @@ export async function POST(request) {
     } finally {
         conn.release();
     }
-
-    return NextResponse.json({
-        success: true,
-        summary: {
-            total: results.length,
-            valid: validRows.length,
-            invalid: invalidRows.length,
-            inserted: inserted.length,
-            failed: failed.length,
-            warnings: results.reduce((n, r) => n + r.warnings.length, 0),
-        },
-        inserted,
-        failed,
-        rows: results, // full report including skipped invalid rows
-    });
 }

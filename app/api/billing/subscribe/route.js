@@ -3,6 +3,7 @@ import crypto from "crypto";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { PLAN_ORDER, PLAN_PRICES } from "@/lib/planConstants";
+import { initQuotaCycle, PLAN_MONTHLY_LEAD_QUOTA } from "@/lib/plans";
 import { createOrder } from "@/lib/ashfree";
 
 export async function POST(req) {
@@ -41,11 +42,23 @@ export async function POST(req) {
             WHERE tenant_id = ? AND status = 'active'`,
                     [user.tenant_id]
                 );
+                const cycleStart = new Date();
+                const limit = PLAN_MONTHLY_LEAD_QUOTA[plan] ?? 100;
+
                 await conn.execute(
-                    `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
-           VALUES (?, ?, 'active', NULL)`,
-                    [user.tenant_id, plan]
+                    `INSERT INTO subscriptions
+                       (tenant_id, plan, status, expires_at, monthly_limit,
+                        leads_used_this_cycle, cycle_started_at, cycle_ends_at)
+                     VALUES (?, ?, 'active', NULL, ?, 0, ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
+                    [
+                        user.tenant_id,
+                        plan,
+                        limit,
+                        cycleStart.toISOString().slice(0, 19).replace("T", " "),
+                        cycleStart.toISOString().slice(0, 19).replace("T", " "),
+                    ]
                 );
+                
                 await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
                     plan,
                     user.tenant_id,

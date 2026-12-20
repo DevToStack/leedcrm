@@ -13,7 +13,6 @@ import {
     Briefcase,
     Globe,
     DollarSign,
-    Flag,
     FileText,
     Plus,
     Loader2,
@@ -42,39 +41,54 @@ const SOURCES = [
     "Other",
 ];
 
+const EMPTY_FORM = {
+    first_name: "",
+    last_name: "",
+    email: "",
+    phone: "",
+    company: "",
+    job_title: "",
+    source: "",
+    priority: "medium",
+    value: "",
+    notes: "",
+    pipeline_id: "",
+    assigned_to: "",
+};
+
 /* ────────────────────────────────────────────────────────────── */
 export default function NewLeadPage() {
     const router = useRouter();
 
-    const [form, setForm] = useState({
-        first_name: "",
-        last_name: "",
-        email: "",
-        phone: "",
-        company: "",
-        job_title: "",
-        source: "",
-        priority: "medium",
-        value: "",
-        notes: "",
-        pipeline_id: "",
-        assigned_to: "",
-    });
+    const [form, setForm] = useState({ ...EMPTY_FORM });
     const [error, setError] = useState("");
     const [saving, setSaving] = useState(false);
+
+    // Track touched fields — show errors only after the user interacts
+    const [touched, setTouched] = useState({});
 
     // ── Pipelines ──
     const [pipelines, setPipelines] = useState([]);
     const [loadingPipelines, setLoadingPipelines] = useState(true);
 
-    // ── Assignable users (only for admins/owners) ──
+    // ── Assignable users ──
     const [users, setUsers] = useState([]);
     const [canAssign, setCanAssign] = useState(false);
     const [loadingUsers, setLoadingUsers] = useState(true);
 
     const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+    const markTouched = (k) => () => setTouched((t) => ({ ...t, [k]: true }));
 
-    // Load pipelines on mount
+    // Reset on mount — defends against Next.js / bfcache state reuse
+    useEffect(() => {
+        setForm({ ...EMPTY_FORM });
+        setTouched({});
+        setError("");
+        setSaving(false);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    // Load pipelines
     useEffect(() => {
         (async () => {
             try {
@@ -86,14 +100,14 @@ export default function NewLeadPage() {
                     setForm((f) => ({ ...f, pipeline_id: String(list[0].id) }));
                 }
             } catch {
-                // ignore — error surfaced on submit
+                // ignore
             } finally {
                 setLoadingPipelines(false);
             }
         })();
     }, []);
 
-    // Load assignable users (only if admin/owner)
+    // Load assignable users
     useEffect(() => {
         (async () => {
             try {
@@ -110,28 +124,43 @@ export default function NewLeadPage() {
         })();
     }, []);
 
+    /* ── Per-field validation: only first_name is required ── */
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const fieldErrors = useMemo(() => {
+        const errs = {};
+        if (!form.first_name.trim()) {
+            errs.first_name = "First name is required.";
+        }
+        // email is optional — only validate format if the user typed something
+        if (form.email.trim() && !emailRegex.test(form.email.trim())) {
+            errs.email = "Enter a valid email address, or leave it blank.";
+        }
+        return errs;
+    }, [form.first_name, form.email]);
+
+    /* ── Form validity (disables submit until first_name is filled) ── */
     const canSubmit = useMemo(() => {
         return (
-            form.first_name.trim() ||
-            form.last_name.trim() ||
-            form.email.trim()
+            form.first_name.trim().length > 0 &&
+            Boolean(form.pipeline_id) &&
+            // if email is typed, it must be valid
+            (!form.email.trim() || emailRegex.test(form.email.trim()))
         );
-    }, [form]);
+    }, [form.first_name, form.email, form.pipeline_id]);
 
     async function submit(e) {
         e.preventDefault();
         setError("");
 
-        if (!canSubmit) {
-            setError("At least a name or email is required.");
+        // Mark required field(s) touched so errors show
+        setTouched((t) => ({ ...t, first_name: true }));
+
+        if (Object.keys(fieldErrors).length > 0) {
+            setError("Please fix the highlighted fields below.");
             return;
         }
         if (!form.pipeline_id) {
             setError("Please select a pipeline.");
-            return;
-        }
-        if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
-            setError("Please enter a valid email address.");
             return;
         }
 
@@ -151,6 +180,9 @@ export default function NewLeadPage() {
             if (!data.success) {
                 throw new Error(data.message || "Failed to create lead");
             }
+            // Clear form after success — defends against state reuse
+            setForm({ ...EMPTY_FORM });
+            setTouched({});
             router.push(`/dashboard/leads/${data.id}`);
         } catch (e) {
             setError(e.message || "Something went wrong");
@@ -191,17 +223,17 @@ export default function NewLeadPage() {
                     <button
                         onClick={() => setError("")}
                         className="rounded p-1 hover:bg-rose-100"
+                        type="button"
                     >
                         <X className="h-4 w-4" />
                     </button>
                 </div>
             )}
 
-            <form onSubmit={submit}>
+            <form onSubmit={submit} autoComplete="off">
                 <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
                     {/* ── Left: form ── */}
                     <div className="space-y-6">
-                        {/* Contact info */}
                         <Section
                             title="Contact information"
                             description="How to reach this person."
@@ -213,7 +245,10 @@ export default function NewLeadPage() {
                                     label="First name"
                                     value={form.first_name}
                                     onChange={set("first_name")}
+                                    onBlur={markTouched("first_name")}
                                     placeholder="Jane"
+                                    required
+                                    error={touched.first_name ? fieldErrors.first_name : undefined}
                                 />
                                 <Field
                                     label="Last name"
@@ -227,7 +262,10 @@ export default function NewLeadPage() {
                                     icon={Mail}
                                     value={form.email}
                                     onChange={set("email")}
-                                    placeholder="jane@acme.com"
+                                    onBlur={markTouched("email")}
+                                    placeholder="jane@acme.com (optional)"
+                                    error={touched.email ? fieldErrors.email : undefined}
+                                    autoComplete="new-password"
                                 />
                                 <Field
                                     label="Phone"
@@ -235,12 +273,12 @@ export default function NewLeadPage() {
                                     icon={Phone}
                                     value={form.phone}
                                     onChange={set("phone")}
-                                    placeholder="+1 (555) 000-0000"
+                                    placeholder="+1 (555) 000-0000 (optional)"
+                                    autoComplete="new-password"
                                 />
                             </div>
                         </Section>
 
-                        {/* Company */}
                         <Section
                             title="Company"
                             description="Where they work and what they do."
@@ -265,7 +303,6 @@ export default function NewLeadPage() {
                             </div>
                         </Section>
 
-                        {/* Deal details */}
                         <Section
                             title="Deal details"
                             description="How this lead came in and what it's worth."
@@ -273,7 +310,6 @@ export default function NewLeadPage() {
                             accent="emerald"
                         >
                             <div className="grid gap-4 sm:grid-cols-2">
-                                {/* Pipeline */}
                                 <div className="sm:col-span-2">
                                     <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                                         Pipeline
@@ -302,7 +338,6 @@ export default function NewLeadPage() {
                                     </div>
                                 </div>
 
-                                {/* Assign to — only for admins/owners */}
                                 {canAssign && (
                                     <div className="sm:col-span-2">
                                         <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
@@ -338,6 +373,7 @@ export default function NewLeadPage() {
                                             list="lead-sources"
                                             value={form.source}
                                             onChange={set("source")}
+                                            required
                                             placeholder="Website, referral…"
                                             className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50/60 pl-9 pr-3 text-sm text-slate-700 placeholder:text-slate-400 outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
                                         />
@@ -367,7 +403,6 @@ export default function NewLeadPage() {
                                     </div>
                                 </div>
 
-                                {/* Priority selector */}
                                 <div className="sm:col-span-2">
                                     <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                                         Priority
@@ -388,8 +423,7 @@ export default function NewLeadPage() {
                                                         }`}
                                                 >
                                                     <span
-                                                        className={`h-2 w-2 rounded-full ${p.dot} ${active ? "ring-2 ring-white/40" : ""
-                                                            }`}
+                                                        className={`h-2 w-2 rounded-full ${p.dot} ${active ? "ring-2 ring-white/40" : ""}`}
                                                     />
                                                     {p.label}
                                                 </button>
@@ -400,7 +434,6 @@ export default function NewLeadPage() {
                             </div>
                         </Section>
 
-                        {/* Notes */}
                         <Section
                             title="Notes"
                             description="Anything worth remembering about this lead."
@@ -416,31 +449,34 @@ export default function NewLeadPage() {
                             />
                         </Section>
 
-                        {/* Actions */}
-                        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                            <button
-                                type="button"
-                                onClick={() => router.back()}
-                                className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50"
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={saving || !canSubmit}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-50"
-                            >
-                                {saving ? (
-                                    <Loader2 className="h-4 w-4 animate-spin" />
-                                ) : (
-                                    <Plus className="h-4 w-4" />
-                                )}
-                                Create lead
-                            </button>
+                        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+                            <p className="text-xs text-slate-500">
+                                Fields marked <span className="text-rose-500">*</span> are required.
+                            </p>
+                            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                                <button
+                                    type="button"
+                                    onClick={() => router.back()}
+                                    className="inline-flex h-10 items-center justify-center rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={saving || !canSubmit}
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-slate-900 px-5 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-50"
+                                >
+                                    {saving ? (
+                                        <Loader2 className="h-4 w-4 animate-spin" />
+                                    ) : (
+                                        <Plus className="h-4 w-4" />
+                                    )}
+                                    Create lead
+                                </button>
+                            </div>
                         </div>
                     </div>
 
-                    {/* ── Right: preview ── */}
                     <aside className="hidden lg:block">
                         <div className="sticky top-6 space-y-4">
                             <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
@@ -473,9 +509,7 @@ export default function NewLeadPage() {
                                         <span
                                             className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${prioMeta.tone} bg-slate-50 ring-slate-200`}
                                         >
-                                            <span
-                                                className={`h-1.5 w-1.5 rounded-full ${prioMeta.dot}`}
-                                            />
+                                            <span className={`h-1.5 w-1.5 rounded-full ${prioMeta.dot}`} />
                                             {prioMeta.label}
                                         </span>
                                         {Number(form.value) > 0 && (
@@ -512,7 +546,7 @@ export default function NewLeadPage() {
                                 <ul className="space-y-2 text-xs text-slate-500">
                                     <li className="flex gap-2">
                                         <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
-                                        You can fill in just a name or email — the rest is optional.
+                                        Only first name is required — the rest is optional.
                                     </li>
                                     <li className="flex gap-2">
                                         <Check className="mt-0.5 h-3 w-3 shrink-0 text-emerald-500" />
@@ -533,7 +567,7 @@ export default function NewLeadPage() {
 }
 
 /* ──────────────────────────────────────────────────────────────
-   Section wrapper
+   Section
    ────────────────────────────────────────────────────────────── */
 const SECTION_ACCENTS = {
     indigo: { bg: "bg-indigo-50", icon: "text-indigo-600", ring: "ring-indigo-100" },
@@ -547,9 +581,7 @@ function Section({ title, description, icon: Icon, accent = "indigo", children }
     return (
         <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
             <div className="mb-4 flex items-center gap-2">
-                <div
-                    className={`flex h-8 w-8 items-center justify-center rounded-lg ${a.bg} ring-1 ${a.ring}`}
-                >
+                <div className={`flex h-8 w-8 items-center justify-center rounded-lg ${a.bg} ring-1 ${a.ring}`}>
                     <Icon className={`h-4 w-4 ${a.icon}`} strokeWidth={1.8} />
                 </div>
                 <div>
@@ -567,25 +599,57 @@ function Section({ title, description, icon: Icon, accent = "indigo", children }
 /* ──────────────────────────────────────────────────────────────
    Field
    ────────────────────────────────────────────────────────────── */
-function Field({ label, value, onChange, type = "text", icon: Icon, placeholder }) {
+function Field({
+    label,
+    value,
+    onChange,
+    onBlur,
+    type = "text",
+    icon: Icon,
+    placeholder,
+    required = false,
+    error,
+    autoComplete = "off",
+}) {
+    const hasError = Boolean(error);
     return (
         <div>
             <label className="mb-1.5 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 {label}
+                {required && <span className="ml-1 text-rose-500">*</span>}
             </label>
             <div className="relative">
                 {Icon && (
-                    <Icon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <Icon
+                        className={`pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 ${hasError ? "text-rose-400" : "text-slate-400"
+                            }`}
+                    />
                 )}
                 <input
                     type={type}
                     value={value}
                     onChange={onChange}
+                    onBlur={onBlur}
                     placeholder={placeholder}
-                    className={`h-10 w-full rounded-lg border border-slate-200 bg-slate-50/60 ${Icon ? "pl-9" : "pl-3"
-                        } pr-3 text-sm text-slate-700 placeholder:text-slate-400 outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10`}
+                    required={required}
+                    autoComplete={autoComplete}
+                    aria-invalid={hasError || undefined}
+                    aria-describedby={hasError ? `${label}-error` : undefined}
+                    className={`h-10 w-full rounded-lg border ${hasError
+                        ? "border-rose-300 bg-rose-50/40 focus:border-rose-400 focus:ring-rose-500/10"
+                        : "border-slate-200 bg-slate-50/60 focus:border-indigo-300 focus:ring-indigo-500/10 focus:bg-white"
+                        } ${Icon ? "pl-9" : "pl-3"} pr-3 text-sm text-slate-700 placeholder:text-slate-400 outline-none transition-all focus:ring-4`}
                 />
             </div>
+            {hasError && (
+                <p
+                    id={`${label}-error`}
+                    className="mt-1.5 flex items-center gap-1 text-xs text-rose-600"
+                >
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                    {error}
+                </p>
+            )}
         </div>
     );
 }

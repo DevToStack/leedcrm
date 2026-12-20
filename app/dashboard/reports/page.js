@@ -14,19 +14,38 @@ import {
     TrendingUp,
     DollarSign,
     Trophy,
+    ChevronDown,
+    GitBranch,
 } from "lucide-react";
 
-/* ── Meta ─────────────────────────────────────────────────── */
-const STATUS_ORDER = ["new", "contacted", "qualified", "proposal", "won", "lost"];
-
-const STATUS_META = {
-    new: { label: "New", color: "#0ea5e9" },        // sky-500
-    contacted: { label: "Contacted", color: "#f59e0b" }, // amber-500
-    qualified: { label: "Qualified", color: "#8b5cf6" }, // violet-500
-    proposal: { label: "Proposal", color: "#f97316" },   // orange-500
-    won: { label: "Won", color: "#10b981" },             // emerald-500
-    lost: { label: "Lost", color: "#ef4444" },           // rose-500
+/* ── Fallback stage metadata (used when a stage_key isn't known) ── */
+const FALLBACK_STAGE_META = {
+    new: { label: "New", color: "#0ea5e9" },
+    contacted: { label: "Contacted", color: "#f59e0b" },
+    qualified: { label: "Qualified", color: "#8b5cf6" },
+    proposal: { label: "Proposal", color: "#f97316" },
+    won: { label: "Won", color: "#10b981" },
+    lost: { label: "Lost", color: "#ef4444" },
 };
+
+/* Friendly label for unknown stage keys (snake_case → Title Case) */
+function prettyStage(key) {
+    if (!key) return "Unknown";
+    if (FALLBACK_STAGE_META[key]) return FALLBACK_STAGE_META[key].label;
+    return String(key)
+        .replace(/[_-]+/g, " ")
+        .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function stageColor(key, index) {
+    if (FALLBACK_STAGE_META[key]?.color) return FALLBACK_STAGE_META[key].color;
+    // Deterministic palette for unknown stages
+    const palette = [
+        "#6366f1", "#ec4899", "#14b8a6", "#f59e0b",
+        "#8b5cf6", "#06b6d4", "#ef4444", "#84cc16",
+    ];
+    return palette[index % palette.length];
+}
 
 /* ── Page ─────────────────────────────────────────────────── */
 export default function ReportsPage() {
@@ -35,11 +54,15 @@ export default function ReportsPage() {
     const [error, setError] = useState("");
     const [chartMode, setChartMode] = useState("count"); // "count" | "value"
 
+    // Pipeline filter — "" means "all pipelines"
+    const [pipelineId, setPipelineId] = useState("");
+
     const load = useCallback(async () => {
         try {
             setLoading(true);
             setError("");
-            const res = await fetch("/api/reports", { cache: "no-store" });
+            const qs = pipelineId ? `?pipeline_id=${pipelineId}` : "";
+            const res = await fetch(`/api/reports${qs}`, { cache: "no-store" });
             const json = await res.json();
             if (!json.success) throw new Error(json.message || "Failed to load reports");
             setData(json);
@@ -48,45 +71,69 @@ export default function ReportsPage() {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [pipelineId]);
 
     useEffect(() => {
         load();
     }, [load]);
 
-    /* Build radar data — 6 axes in status order, missing stages get 0 */
-    const radarData = useMemo(() => {
-        if (!data?.byStatus) return [];
-        const map = Object.fromEntries(data.byStatus.map((r) => [r.status, r]));
+    /* Pipelines list (from the API — always available) */
+    const pipelines = data?.pipelines || [];
 
-        return STATUS_ORDER.map((key) => {
-            const row = map[key] || { count: 0, total_value: 0 };
+    /* Ordered stage keys — from pipeline_stages, deduped, in position order.
+       If the API returned no stages (shouldn't happen), fall back to whatever
+       keys appear in byStatus. */
+    const stageKeys = useMemo(() => {
+        const apiStages = data?.stages || [];
+        if (apiStages.length > 0) {
+            const seen = new Set();
+            const ordered = [];
+            for (const s of apiStages) {
+                if (!seen.has(s.statusKey)) {
+                    seen.add(s.statusKey);
+                    ordered.push(s.statusKey);
+                }
+            }
+            return ordered;
+        }
+        // Fallback: derive from byStatus rows
+        const keys = (data?.byStatus || []).map((r) => r.status);
+        return [...new Set(keys)];
+    }, [data]);
+
+    /* Aggregate byStatus across pipelines (if "all pipelines" is selected).
+       If a single pipeline is selected, rows are already per-pipeline. */
+    const aggregatedStatus = useMemo(() => {
+        const map = new Map();
+        for (const row of data?.byStatus || []) {
+            const key = row.status;
+            const prev = map.get(key) || { status: key, count: 0, total_value: 0 };
+            prev.count += Number(row.count) || 0;
+            prev.total_value += Number(row.total_value) || 0;
+            map.set(key, prev);
+        }
+        return map;
+    }, [data]);
+
+    /* Radar data — one entry per stage in position order, 0 for missing */
+    const radarData = useMemo(() => {
+        if (!data) return [];
+        return stageKeys.map((key, idx) => {
+            const row = aggregatedStatus.get(key) || { count: 0, total_value: 0 };
             return {
-                label: STATUS_META[key].label,
+                label: prettyStage(key),
                 value:
                     chartMode === "count"
                         ? Number(row.count) || 0
                         : Math.round(Number(row.total_value) || 0),
-                color: STATUS_META[key].color,
+                color: stageColor(key, idx),
             };
         });
-    }, [data, chartMode]);
+    }, [data, stageKeys, aggregatedStatus, chartMode]);
 
-    /* Totals for stat cards */
+    /* Stat-card totals — from API (already pipeline-filtered) */
     const totals = useMemo(() => {
-        if (!data) return { leads: 0, value: 0, won: 0, wonValue: 0 };
-        const leads = (data.byStatus || []).reduce(
-            (s, r) => s + (Number(r.count) || 0),
-            0
-        );
-        const value = (data.byStatus || []).reduce(
-            (s, r) => s + (Number(r.total_value) || 0),
-            0
-        );
-        const wonRow = (data.byStatus || []).find((r) => r.status === "won") || {};
-        const won = Number(wonRow.count) || 0;
-        const wonValue = Number(wonRow.total_value) || 0;
-        return { leads, value, won, wonValue };
+        return data?.totals || { leads: 0, value: 0, won: 0, wonValue: 0 };
     }, [data]);
 
     return (
@@ -95,15 +142,36 @@ export default function ReportsPage() {
                 title="Reports"
                 description="Understand how your pipeline is performing."
                 action={
-                    <button
-                        onClick={load}
-                        disabled={loading}
-                        aria-label="Refresh"
-                        className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
-                    >
-                        <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-                        <span className="hidden sm:inline">Refresh</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {/* Pipeline filter */}
+                        <div className="relative">
+                            <GitBranch className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                            <select
+                                value={pipelineId}
+                                onChange={(e) => setPipelineId(e.target.value)}
+                                className="h-10 appearance-none rounded-lg border border-slate-200 bg-white pl-9 pr-9 text-sm font-medium text-slate-700 outline-none transition-all focus:border-indigo-300 focus:ring-4 focus:ring-indigo-500/10"
+                                aria-label="Filter by pipeline"
+                            >
+                                <option value="">All pipelines</option>
+                                {pipelines.map((p) => (
+                                    <option key={p.id} value={String(p.id)}>
+                                        {p.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        </div>
+
+                        <button
+                            onClick={load}
+                            disabled={loading}
+                            aria-label="Refresh"
+                            className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                        >
+                            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+                            <span className="hidden sm:inline">Refresh</span>
+                        </button>
+                    </div>
                 }
             />
 
@@ -116,6 +184,24 @@ export default function ReportsPage() {
                     >
                         <X className="h-4 w-4" />
                     </button>
+                </div>
+            )}
+
+            {/* Active filter chip */}
+            {data?.filter?.pipelineId && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                    <span>Showing:</span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">
+                        <GitBranch className="h-3 w-3" />
+                        {data.filter.pipelineName || `Pipeline #${data.filter.pipelineId}`}
+                        <button
+                            onClick={() => setPipelineId("")}
+                            className="ml-1 rounded hover:bg-indigo-100"
+                            aria-label="Clear filter"
+                        >
+                            <X className="h-3 w-3" />
+                        </button>
+                    </span>
                 </div>
             )}
 
@@ -139,7 +225,6 @@ export default function ReportsPage() {
 
             {/* Radar chart + source breakdown */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-                {/* Radar */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)] lg:col-span-3">
                     <div className="mb-4 flex items-center justify-between">
                         <div>
@@ -147,15 +232,15 @@ export default function ReportsPage() {
                                 Lead distribution
                             </h2>
                             <p className="mt-0.5 text-xs text-slate-500">
-                                Across the six pipeline stages
+                                Across {stageKeys.length} pipeline stage{stageKeys.length === 1 ? "" : "s"}
                             </p>
                         </div>
                         <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
                             <button
                                 onClick={() => setChartMode("count")}
                                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${chartMode === "count"
-                                        ? "bg-white text-slate-900 shadow-sm"
-                                        : "text-slate-500 hover:text-slate-700"
+                                    ? "bg-white text-slate-900 shadow-sm"
+                                    : "text-slate-500 hover:text-slate-700"
                                     }`}
                             >
                                 Count
@@ -163,8 +248,8 @@ export default function ReportsPage() {
                             <button
                                 onClick={() => setChartMode("value")}
                                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${chartMode === "value"
-                                        ? "bg-white text-slate-900 shadow-sm"
-                                        : "text-slate-500 hover:text-slate-700"
+                                    ? "bg-white text-slate-900 shadow-sm"
+                                    : "text-slate-500 hover:text-slate-700"
                                     }`}
                             >
                                 Value
@@ -185,7 +270,7 @@ export default function ReportsPage() {
                                 No data yet
                             </p>
                             <p className="mt-1 text-xs text-slate-500">
-                                Add leads to see this chart fill in.
+                                Add leads{data?.filter?.pipelineId ? " to this pipeline" : ""} to see this chart fill in.
                             </p>
                         </div>
                     ) : (
@@ -199,19 +284,15 @@ export default function ReportsPage() {
                         </div>
                     )}
 
-                    {/* Legend */}
                     {!loading && totals.leads > 0 && (
                         <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-100 pt-4 sm:grid-cols-3">
-                            {radarData.map((d) => (
-                                <div
-                                    key={d.label}
-                                    className="flex items-center gap-2 text-xs"
-                                >
+                            {radarData.map((d, i) => (
+                                <div key={`${d.label}-${i}`} className="flex items-center gap-2 text-xs">
                                     <span
                                         className="h-2 w-2 rounded-full"
                                         style={{ backgroundColor: d.color }}
                                     />
-                                    <span className="text-slate-600">{d.label}</span>
+                                    <span className="truncate text-slate-600">{d.label}</span>
                                     <span className="ml-auto font-semibold tabular-nums text-slate-900">
                                         {chartMode === "value"
                                             ? `$${d.value.toLocaleString()}`
@@ -223,7 +304,6 @@ export default function ReportsPage() {
                     )}
                 </section>
 
-                {/* Sources */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)] lg:col-span-2">
                     <div className="mb-4 flex items-center gap-2">
                         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 ring-1 ring-indigo-100">
@@ -251,7 +331,6 @@ export default function ReportsPage() {
 
             {/* Status table + Agent performance */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                {/* By status table */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
                     <div className="mb-4 flex items-center gap-2">
                         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-50 ring-1 ring-violet-100">
@@ -267,7 +346,7 @@ export default function ReportsPage() {
 
                     {loading && !data ? (
                         <TableSkeleton cols={3} />
-                    ) : (data?.byStatus || []).length === 0 ? (
+                    ) : aggregatedStatus.size === 0 ? (
                         <p className="py-8 text-center text-xs text-slate-400">
                             No status data yet.
                         </p>
@@ -281,21 +360,18 @@ export default function ReportsPage() {
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                                {STATUS_ORDER.map((key) => {
-                                    const row = (data.byStatus || []).find(
-                                        (r) => r.status === key
-                                    );
+                                {stageKeys.map((key, idx) => {
+                                    const row = aggregatedStatus.get(key);
                                     if (!row) return null;
-                                    const meta = STATUS_META[key];
                                     return (
                                         <tr key={key} className="hover:bg-slate-50/60">
                                             <td className="py-2.5">
                                                 <span className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
                                                     <span
                                                         className="h-2 w-2 rounded-full"
-                                                        style={{ backgroundColor: meta.color }}
+                                                        style={{ backgroundColor: stageColor(key, idx) }}
                                                     />
-                                                    {meta.label}
+                                                    {prettyStage(key)}
                                                 </span>
                                             </td>
                                             <td className="py-2.5 text-right text-xs font-semibold tabular-nums text-slate-900">
@@ -312,7 +388,6 @@ export default function ReportsPage() {
                     )}
                 </section>
 
-                {/* By agent */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
                     <div className="mb-4 flex items-center gap-2">
                         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 ring-1 ring-emerald-100">
@@ -351,10 +426,7 @@ export default function ReportsPage() {
                                             .slice(0, 2)
                                             .toUpperCase();
                                         return (
-                                            <tr
-                                                key={r.agent}
-                                                className="hover:bg-slate-50/60"
-                                            >
+                                            <tr key={r.agent} className="hover:bg-slate-50/60">
                                                 <td className="py-2.5">
                                                     <div className="flex items-center gap-2">
                                                         <div className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-[10px] font-semibold text-white">
@@ -384,7 +456,7 @@ export default function ReportsPage() {
     );
 }
 
-/* ── Sub-components ─────────────────────────────────────────── */
+/* ── Sub-components (unchanged) ─────────────────────────────── */
 const ACCENTS = {
     indigo: { bg: "bg-indigo-50", icon: "text-indigo-600", ring: "ring-indigo-100" },
     violet: { bg: "bg-violet-50", icon: "text-violet-600", ring: "ring-violet-100" },
@@ -397,9 +469,7 @@ function Stat({ label, value, icon: Icon, accent = "indigo" }) {
     return (
         <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
             <div className="flex items-start justify-between">
-                <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${a.bg} ring-1 ${a.ring}`}
-                >
+                <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${a.bg} ring-1 ${a.ring}`}>
                     <Icon className={`h-5 w-5 ${a.icon}`} strokeWidth={1.8} />
                 </div>
             </div>
@@ -426,9 +496,7 @@ function SourceBars({ rows }) {
                 return (
                     <li key={r.source}>
                         <div className="mb-1 flex items-center justify-between text-xs">
-                            <span className="font-medium text-slate-700">
-                                {r.source}
-                            </span>
+                            <span className="font-medium text-slate-700">{r.source}</span>
                             <span className="tabular-nums text-slate-500">
                                 {count} · {share}%
                             </span>
@@ -446,7 +514,7 @@ function SourceBars({ rows }) {
     );
 }
 
-function TableSkeleton({ cols = 3 }) {
+function TableSkeleton() {
     return (
         <div className="space-y-2">
             {Array.from({ length: 4 }).map((_, i) => (
