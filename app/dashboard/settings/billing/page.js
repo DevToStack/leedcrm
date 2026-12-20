@@ -21,6 +21,8 @@ import {
     GitBranch,
     TrendingUp,
     AlertTriangle,
+    RotateCcw,
+    History,
 } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useToast } from "@/components/Toast";
@@ -46,7 +48,7 @@ async function loadAshfree() {
 }
 
 /* ──────────────────────────────────────────────────────────────
-   Plan catalogue (display) — prices derived from lib/plans.js
+   Plan catalogue (display) — prices derived from lib/planConstants
    ────────────────────────────────────────────────────────────── */
 const PLAN_META = {
     free: {
@@ -119,7 +121,7 @@ const PLAN_META = {
 
 const PLAN_ORDER = ["free", "starter", "pro", "enterprise"];
 
-// Derive display price from the single source of truth (lib/plans.js)
+// Derive display price from the single source of truth
 function priceLabel(key) {
     if (key === "enterprise") return "Custom";
     const amount = PLAN_PRICES?.[key];
@@ -129,6 +131,7 @@ function priceLabel(key) {
 
 const STATUS_META = {
     active: { label: "Active", icon: CheckCircle2, tone: "text-emerald-700 bg-emerald-50 ring-emerald-200" },
+    paused: { label: "Paused", icon: Clock, tone: "text-slate-700 bg-slate-100 ring-slate-200" },
     cancelled: { label: "Cancelled", icon: XCircle, tone: "text-rose-700 bg-rose-50 ring-rose-200" },
     expired: { label: "Expired", icon: Clock, tone: "text-amber-700 bg-amber-50 ring-amber-200" },
     past_due: { label: "Past due", icon: Clock, tone: "text-amber-700 bg-amber-50 ring-amber-200" },
@@ -144,6 +147,7 @@ export default function BillingPage() {
 
     const [busyPlan, setBusyPlan] = useState(null);
     const [paymentInFlight, setPaymentInFlight] = useState(false);
+    const [resumingPlan, setResumingPlan] = useState(null);
     const [confirmPlan, setConfirmPlan] = useState(null);
     const [confirmCancel, setConfirmCancel] = useState(false);
     const [cancelling, setCancelling] = useState(false);
@@ -217,7 +221,7 @@ export default function BillingPage() {
             }
 
             // Step 3: Paid plan → open Ashfree checkout
-            setConfirmPlan(null); // close our confirm dialog before opening checkout
+            setConfirmPlan(null);
             setPaymentInFlight(true);
 
             const Cashfree = await loadAshfree();
@@ -238,7 +242,7 @@ export default function BillingPage() {
                 );
             }
 
-            // Step 4: Verify server-side (never trust client result alone)
+            // Step 4: Verify server-side
             const vRes = await fetch("/api/billing/verify-payment", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -256,11 +260,32 @@ export default function BillingPage() {
             await load();
         } catch (e) {
             toast.error(e.message || "Failed to switch plan");
-            // Reload to reflect true state (payment may or may not have gone through)
             await load();
         } finally {
             setBusyPlan(null);
             setPaymentInFlight(false);
+        }
+    }
+
+    async function resumePlan(targetPlan) {
+        setResumingPlan(targetPlan);
+        try {
+            const res = await fetch("/api/billing/resume", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ plan: targetPlan }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || json.success === false) {
+                throw new Error(json.message || "Failed to resume plan");
+            }
+            toast.success(`Resumed ${PLAN_META[targetPlan]?.label || targetPlan}`);
+            await load();
+        } catch (e) {
+            toast.error(e.message || "Failed to resume plan");
+            await load();
+        } finally {
+            setResumingPlan(null);
         }
     }
 
@@ -287,6 +312,7 @@ export default function BillingPage() {
     const plan = data?.plan || "free";
     const planMeta = PLAN_META[plan] || PLAN_META.free;
     const subscriptions = data?.subscriptions || [];
+    const resumablePlans = data?.resumablePlans || {};
     const tenant = data?.tenant || {};
     const usage = data?.usage || {};
 
@@ -303,8 +329,11 @@ export default function BillingPage() {
     const pipelinesLimit = usage.pipelines?.limit ?? null;
     const usersUsed = Number(usage.users?.used ?? 0);
     const usersLimit = usage.users?.limit ?? null;
+    const storageUsed = Number(usage.storage?.used ?? 0);
+    const storageLimit = usage.storage?.limit ?? null; 
 
-    const anyBusy = busyPlan !== null || paymentInFlight;
+    const anyBusy = busyPlan !== null || paymentInFlight || resumingPlan !== null;
+    const hasAnyResumable = Object.keys(resumablePlans).length > 0;
 
     return (
         <div className="space-y-6">
@@ -400,6 +429,13 @@ export default function BillingPage() {
                             </button>
                         )}
                         <Link
+                            href="/dashboard/settings/billing/history"
+                            className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50"
+                        >
+                            <History className="h-4 w-4" />
+                            View history
+                        </Link>
+                        <Link
                             href="#plans"
                             className="inline-flex h-10 items-center gap-2 rounded-lg bg-slate-900 px-4 text-sm font-medium text-white shadow-sm transition-all hover:bg-slate-800 active:scale-[0.98]"
                         >
@@ -436,7 +472,7 @@ export default function BillingPage() {
                     </div>
                 </div>
 
-                <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
                     <UsageMeter
                         label="Leads"
                         used={leadsUsed}
@@ -458,6 +494,15 @@ export default function BillingPage() {
                         icon={Users}
                         accent="emerald"
                     />
+                    <UsageMeter
+                        label="Lead storage"
+                        used={storageUsed}
+                        limit={storageLimit}
+                        icon={Building2}
+                        accent="sky"
+                        unit="leads stored"
+                        hint="Total leads currently stored. Does not reset each cycle."
+                    />
                 </div>
             </section>
 
@@ -468,7 +513,7 @@ export default function BillingPage() {
                         Available plans
                     </h2>
                     <p className="mt-0.5 text-xs text-slate-500">
-                        Upgrades are processed through secure payment. Downgrades apply instantly.
+                        Resume a paid plan that still has time left, or upgrade if you have no resumable plan.
                     </p>
                 </div>
 
@@ -476,21 +521,37 @@ export default function BillingPage() {
                     {PLAN_ORDER.map((key) => {
                         const m = PLAN_META[key];
                         const isCurrent = key === plan;
-                        const isDowngrade =
-                            PLAN_ORDER.indexOf(key) < PLAN_ORDER.indexOf(plan);
-                        const busy = busyPlan === key;
-                        const disabled = anyBusy || isCurrent;
+                        const currentIdx = PLAN_ORDER.indexOf(plan);
+                        const keyIdx = PLAN_ORDER.indexOf(key);
+
+                        const resumableSub = resumablePlans[key];
+                        const canResume = !isCurrent && Boolean(resumableSub);
+
+                        const isDowngrade = keyIdx < currentIdx;
+                        const busy = busyPlan === key || resumingPlan === key;
+
+                        // Upgrade only when there is no resumable plan at all
+                        const canUpgrade = !isCurrent && !isDowngrade && !hasAnyResumable;
+                        const disabled = anyBusy || isCurrent || (isDowngrade && !canResume);
+
                         return (
                             <div
                                 key={key}
                                 className={`relative flex flex-col rounded-2xl border bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03)] transition-all ${isCurrent
                                     ? "border-indigo-300 ring-2 ring-indigo-500/10"
-                                    : "border-slate-200/70 hover:border-slate-300"
+                                    : isDowngrade && !canResume
+                                        ? "border-slate-200/50 opacity-60"
+                                        : "border-slate-200/70 hover:border-slate-300"
                                     }`}
                             >
                                 {isCurrent && (
                                     <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 rounded-full bg-indigo-600 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white shadow-sm">
                                         Current
+                                    </span>
+                                )}
+                                {canResume && (
+                                    <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white shadow-sm">
+                                        Resumable
                                     </span>
                                 )}
                                 <div className="flex items-start justify-between">
@@ -537,6 +598,23 @@ export default function BillingPage() {
                                             <Check className="h-4 w-4" />
                                             Current plan
                                         </button>
+                                    ) : canResume ? (
+                                        <button
+                                            onClick={() => resumePlan(key)}
+                                            disabled={anyBusy}
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 text-white shadow-sm text-sm font-medium transition-all hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-60"
+                                        >
+                                            {resumingPlan === key && (
+                                                <Loader2 className="h-4 w-4 animate-spin" />
+                                            )}
+                                            <RotateCcw className="h-4 w-4" />
+                                            Resume {m.label}
+                                            {resumableSub?.days_left != null && (
+                                                <span className="ml-1 rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-semibold">
+                                                    {resumableSub.days_left}d left
+                                                </span>
+                                            )}
+                                        </button>
                                     ) : key === "enterprise" ? (
                                         <a
                                             href="mailto:sales@example.com"
@@ -545,20 +623,31 @@ export default function BillingPage() {
                                             Contact sales
                                             <ArrowRight className="h-4 w-4" />
                                         </a>
-                                    ) : (
+                                    ) : isDowngrade ? (
+                                        <button
+                                            disabled
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-medium text-slate-400 cursor-not-allowed"
+                                        >
+                                            <X className="h-4 w-4" />
+                                            Not available
+                                        </button>
+                                    ) : canUpgrade ? (
                                         <button
                                             onClick={() => setConfirmPlan(key)}
                                             disabled={disabled}
-                                            className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg text-sm font-medium transition-all active:scale-[0.98] disabled:opacity-60 ${isDowngrade
-                                                ? "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                                                : "bg-slate-900 text-white shadow-sm hover:bg-slate-800"
-                                                }`}
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-slate-900 text-white shadow-sm text-sm font-medium transition-all hover:bg-slate-800 active:scale-[0.98] disabled:opacity-60"
                                         >
                                             {(busy || paymentInFlight) && (
                                                 <Loader2 className="h-4 w-4 animate-spin" />
                                             )}
-                                            {isDowngrade ? "Downgrade to" : "Upgrade to"}{" "}
-                                            {m.label}
+                                            Upgrade to {m.label}
+                                        </button>
+                                    ) : (
+                                        <button
+                                            disabled
+                                            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-slate-200 bg-slate-50 text-sm font-medium text-slate-400 cursor-not-allowed"
+                                        >
+                                            Resume a plan first
                                         </button>
                                     )}
                                 </div>
@@ -591,113 +680,17 @@ export default function BillingPage() {
                 />
             </div>
 
-            {/* Subscription history */}
-            <section className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
-                <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-                    <div>
-                        <h2 className="text-sm font-semibold text-slate-900">
-                            Subscription history
-                        </h2>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                            Past and current subscriptions for this workspace.
-                        </p>
-                    </div>
-                    <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-200">
-                        {subscriptions.length} record{subscriptions.length === 1 ? "" : "s"}
-                    </span>
-                </div>
-
-                {subscriptions.length === 0 ? (
-                    <EmptyState />
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[600px] text-sm">
-                            <thead>
-                                <tr className="border-b border-slate-100 bg-slate-50/60 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                                    <th className="px-5 py-3">Plan</th>
-                                    <th className="px-5 py-3">Status</th>
-                                    <th className="px-5 py-3">Expires</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-100">
-                                {subscriptions.map((s) => {
-                                    const sm = STATUS_META[s.status] || STATUS_META.trial;
-                                    const StatusIcon = sm.icon;
-                                    const pm = PLAN_META[s.plan] || PLAN_META.free;
-                                    return (
-                                        <tr
-                                            key={s.id}
-                                            className="transition-colors hover:bg-slate-50/60"
-                                        >
-                                            <td className="px-5 py-3">
-                                                <span className="inline-flex items-center gap-2">
-                                                    <span
-                                                        className={`h-1.5 w-1.5 rounded-full ${pm.dot}`}
-                                                    />
-                                                    <span className="font-medium capitalize text-slate-900">
-                                                        {s.plan || "—"}
-                                                    </span>
-                                                </span>
-                                            </td>
-                                            <td className="px-5 py-3">
-                                                <span
-                                                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${sm.tone}`}
-                                                >
-                                                    <StatusIcon className="h-3 w-3" />
-                                                    {sm.label}
-                                                </span>
-                                            </td>
-                                            <td className="px-5 py-3">
-                                                {s.expires_at ? (
-                                                    <span className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-                                                        <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                                                        {new Date(s.expires_at).toLocaleDateString(
-                                                            undefined,
-                                                            {
-                                                                year: "numeric",
-                                                                month: "short",
-                                                                day: "numeric",
-                                                            }
-                                                        )}
-                                                    </span>
-                                                ) : (
-                                                    <span className="text-xs text-slate-400">
-                                                        —
-                                                    </span>
-                                                )}
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-            </section>
-
             {/* Switch-plan confirm dialog */}
             <ConfirmDialog
                 open={Boolean(confirmPlan)}
-                tone={confirmPlan && PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan) ? "default" : "warning"}
-                title={
-                    confirmPlan
-                        ? `${PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan) ? "Upgrade" : "Downgrade"} to ${PLAN_META[confirmPlan]?.label}?`
-                        : ""
-                }
+                tone="default"
+                title={confirmPlan ? `Upgrade to ${PLAN_META[confirmPlan]?.label}?` : ""}
                 description={
                     confirmPlan
-                        ? PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
-                            ? `You'll be taken to a secure payment page to pay ${priceLabel(confirmPlan)} ${PLAN_META[confirmPlan].period}. Your plan activates as soon as payment is confirmed.`
-                            : `You'll move to the ${PLAN_META[confirmPlan].label} plan. Some features and limits will no longer be available.`
+                        ? `You'll be taken to a secure payment page to pay ${priceLabel(confirmPlan)} ${PLAN_META[confirmPlan].period}. Your plan activates as soon as payment is confirmed.`
                         : ""
                 }
-                confirmLabel={
-                    busyPlan
-                        ? "Processing…"
-                        : confirmPlan && PLAN_ORDER.indexOf(confirmPlan) > PLAN_ORDER.indexOf(plan)
-                            ? "Continue to payment"
-                            : "Downgrade"
-                }
+                confirmLabel={busyPlan ? "Processing…" : "Continue to payment"}
                 loading={busyPlan !== null}
                 onConfirm={() => switchPlan(confirmPlan)}
                 onCancel={() => {
@@ -737,6 +730,7 @@ const METER_ACCENTS = {
     indigo: { stroke: "#6366f1", ring: "ring-indigo-100", bg: "bg-indigo-50", icon: "text-indigo-600" },
     violet: { stroke: "#8b5cf6", ring: "ring-violet-100", bg: "bg-violet-50", icon: "text-violet-600" },
     emerald: { stroke: "#10b981", ring: "ring-emerald-100", bg: "bg-emerald-50", icon: "text-emerald-600" },
+    sky: { stroke: "#0ea5e9", ring: "ring-sky-100", bg: "bg-sky-50", icon: "text-sky-600" },
 };
 
 function UsageMeter({ label, used, limit, icon: Icon, accent = "indigo" }) {
@@ -747,7 +741,6 @@ function UsageMeter({ label, used, limit, icon: Icon, accent = "indigo" }) {
     const nearLimit = hasLimit && pct >= 85;
     const atLimit = hasLimit && pct >= 100;
 
-    // SVG geometry
     const size = 84;
     const stroke = 8;
     const radius = (size - stroke) / 2;
@@ -763,7 +756,6 @@ function UsageMeter({ label, used, limit, icon: Icon, accent = "indigo" }) {
                     viewBox={`0 0 ${size} ${size}`}
                     className="-rotate-90"
                 >
-                    {/* Track */}
                     <circle
                         cx={size / 2}
                         cy={size / 2}
@@ -772,7 +764,6 @@ function UsageMeter({ label, used, limit, icon: Icon, accent = "indigo" }) {
                         stroke="#e2e8f0"
                         strokeWidth={stroke}
                     />
-                    {/* Progress */}
                     {!unlimited && (
                         <circle
                             cx={size / 2}

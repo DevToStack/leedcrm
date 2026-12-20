@@ -1,9 +1,10 @@
+// app/api/billing/subscribe/route.js
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { PLAN_ORDER, PLAN_PRICES } from "@/lib/planConstants";
-import { initQuotaCycle, PLAN_MONTHLY_LEAD_QUOTA } from "@/lib/plans";
+import { getLimitsForPlan } from "@/lib/planConstants";
 import { createOrder } from "@/lib/ashfree";
 
 export async function POST(req) {
@@ -36,34 +37,47 @@ export async function POST(req) {
     // Free plan: switch directly (no payment)
     if (plan === "free" || amount === 0) {
         try {
+            const limits = getLimitsForPlan(plan);
+            const cycleStart = new Date();
+            const startSql = cycleStart.toISOString().slice(0, 19).replace("T", " ");
+
             await db.transaction(async (conn) => {
+                // Pause previous active subscription (do NOT cancel)
                 await conn.execute(
-                    `UPDATE subscriptions SET status = 'cancelled'
-            WHERE tenant_id = ? AND status = 'active'`,
+                    `UPDATE subscriptions SET status = 'paused'
+                     WHERE tenant_id = ? AND status = 'active'`,
                     [user.tenant_id]
                 );
-                const cycleStart = new Date();
-                const limit = PLAN_MONTHLY_LEAD_QUOTA[plan] ?? 100;
 
+                // Insert new active subscription WITH snapshot of all limits
                 await conn.execute(
                     `INSERT INTO subscriptions
                        (tenant_id, plan, status, expires_at, monthly_limit,
-                        leads_used_this_cycle, cycle_started_at, cycle_ends_at)
-                     VALUES (?, ?, 'active', NULL, ?, 0, ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
+                        max_pipelines, max_agents, max_users,
+                        leads_used_this_cycle, pipelines_used, agents_used, users_used,
+                        cycle_started_at, cycle_ends_at)
+                     VALUES (?, ?, 'active', NULL, ?,
+                             ?, ?, ?,
+                             0, 0, 0, 0,
+                             ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
                     [
                         user.tenant_id,
                         plan,
-                        limit,
-                        cycleStart.toISOString().slice(0, 19).replace("T", " "),
-                        cycleStart.toISOString().slice(0, 19).replace("T", " "),
+                        limits.maxLeads,
+                        limits.maxPipelines,   // null = unlimited
+                        limits.maxAgents,
+                        limits.maxUsers,
+                        startSql,
+                        startSql,
                     ]
                 );
-                
-                await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
-                    plan,
-                    user.tenant_id,
-                ]);
+
+                await conn.execute(
+                    "UPDATE tenants SET plan = ? WHERE id = ?",
+                    [plan, user.tenant_id]
+                );
             });
+
             return NextResponse.json({ success: true, plan, requiresPayment: false });
         } catch (e) {
             console.error("Free plan switch error:", e);
@@ -87,11 +101,10 @@ export async function POST(req) {
             note: `Plan upgrade to ${plan} for tenant ${user.tenant_id}`,
         });
 
-        // Persist pending order so verify route can look it up
         await db.execute(
             `INSERT INTO payment_orders
-         (order_id, tenant_id, user_id, plan, amount, status, created_at)
-       VALUES (?, ?, ?, ?, ?, 'PENDING', NOW())`,
+               (order_id, tenant_id, user_id, plan, amount, status, created_at)
+             VALUES (?, ?, ?, ?, ?, 'PENDING', NOW())`,
             [orderId, user.tenant_id, user.id, plan, amount]
         );
 

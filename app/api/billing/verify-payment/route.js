@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { getOrder } from "@/lib/ashfree";
+import { getLimitsForPlan } from "@/lib/planConstants";
 
 const PERIOD_DAYS = 30;
 
@@ -48,7 +49,6 @@ export async function POST(req) {
         );
     }
 
-    // Manual transaction using a dedicated connection
     const conn = await db.getConnection();
     try {
         await conn.beginTransaction();
@@ -56,7 +56,7 @@ export async function POST(req) {
         // Idempotency guard
         const [upd] = await conn.execute(
             `UPDATE payment_orders SET status = 'PAID', paid_at = NOW()
-        WHERE order_id = ? AND status = 'PENDING'`,
+             WHERE order_id = ? AND status = 'PENDING'`,
             [orderId]
         );
         if (upd.affectedRows === 0) {
@@ -64,19 +64,40 @@ export async function POST(req) {
             return NextResponse.json({ success: true, alreadyProcessed: true });
         }
 
+        // Pause previous active subscription (do NOT cancel)
         await conn.execute(
-            `UPDATE subscriptions SET status = 'cancelled'
-        WHERE tenant_id = ? AND status = 'active'`,
+            `UPDATE subscriptions SET status = 'paused'
+             WHERE tenant_id = ? AND status = 'active'`,
             [user.tenant_id]
         );
 
+        // Snapshot limits from plan config
+        const limits = getLimitsForPlan(orderRow.plan);
         const d = new Date();
         d.setDate(d.getDate() + PERIOD_DAYS);
+        const startSql = new Date().toISOString().slice(0, 19).replace("T", " ");
 
         await conn.execute(
-            `INSERT INTO subscriptions (tenant_id, plan, status, expires_at)
-       VALUES (?, ?, 'active', ?)`,
-            [user.tenant_id, orderRow.plan, d]
+            `INSERT INTO subscriptions
+               (tenant_id, plan, status, expires_at, monthly_limit,
+                max_pipelines, max_agents, max_users,
+                leads_used_this_cycle, pipelines_used, agents_used, users_used,
+                cycle_started_at, cycle_ends_at)
+             VALUES (?, ?, 'active', ?, ?,
+                     ?, ?, ?,
+                     0, 0, 0, 0,
+                     ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
+            [
+                user.tenant_id,
+                orderRow.plan,
+                d,
+                limits.maxLeads,
+                limits.maxPipelines,
+                limits.maxAgents,
+                limits.maxUsers,
+                startSql,
+                startSql,
+            ]
         );
 
         await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [

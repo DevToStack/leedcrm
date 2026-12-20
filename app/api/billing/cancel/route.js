@@ -18,12 +18,14 @@ export async function POST() {
     }
 
     try {
-        // Mark the active subscription as cancelled. It keeps its expires_at
-        // so the user keeps access until the end of the current period.
+        // Mark active AND paused subscriptions as cancelled.
+        // - 'active'  → the current plan (kept until expires_at, see note below)
+        // - 'paused'  → previous plans that were paused on plan switch
+        // All of them keep their expires_at so history is preserved.
         const [result] = await db.execute(
             `UPDATE subscriptions
                 SET status = 'cancelled'
-              WHERE tenant_id = ? AND status = 'active'`,
+              WHERE tenant_id = ? AND status IN ('active', 'paused')`,
             [user.tenant_id]
         );
 
