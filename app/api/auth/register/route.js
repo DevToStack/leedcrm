@@ -1,10 +1,10 @@
-
 import { NextResponse } from "next/server";
 import { randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 
 import db from "@/lib/db";
 import { createToken, setAuthCookie } from "@/lib/auth";
+import { getAffiliateByCode, createReferralAndLead } from "@/lib/affiliate";
 
 const DEFAULT_STAGES = [
     { name: "New", position: 1, color: "#6366f1" },
@@ -14,6 +14,15 @@ const DEFAULT_STAGES = [
     { name: "Won", position: 5, color: "#10b981" },
     { name: "Lost", position: 6, color: "#ef4444" },
 ];
+
+const FREE_PLAN = {
+    plan: "free",
+    status: "active",
+    monthly_limit: 100,
+    max_pipelines: 1,
+    max_agents: 0,
+    max_users: 1,
+};
 
 function generateSlug(name) {
     const base = name
@@ -179,6 +188,52 @@ export async function POST(request) {
              VALUES ${stageValues}`,
             stageParams
         );
+
+        // 8.5. Create free subscription for the tenant
+        await connection.execute(
+            `INSERT INTO subscriptions
+                (tenant_id, plan, status, monthly_limit, max_pipelines,
+                 max_agents, max_users, leads_used_this_cycle,
+                 pipelines_used, agents_used, users_used, storage_used)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0)`,
+            [
+                tenantId,
+                FREE_PLAN.plan,
+                FREE_PLAN.status,
+                FREE_PLAN.monthly_limit,
+                FREE_PLAN.max_pipelines,
+                FREE_PLAN.max_agents,
+                FREE_PLAN.max_users,
+            ]
+        );
+
+        // 8.6. Affiliate referral (if the visitor came via ?ref=CODE or a cookie)
+        const refCode = (
+            body.referral_code ||
+            request.cookies.get("ref")?.value ||
+            ""
+        )
+            .toString()
+            .trim()
+            .toUpperCase();
+
+        if (refCode) {
+            const affiliate = await getAffiliateByCode(connection, refCode);
+
+            // Ignore self-referral (affiliate signing up their own second tenant)
+            if (affiliate && String(affiliate.tenant_id) !== tenantId) {
+                await createReferralAndLead(connection, {
+                    affiliate,
+                    referredTenantId: tenantId,
+                    referredUserId: userId,
+                    referredEmail: cleanEmail,
+                    referredName: cleanName,
+                    plan: "free",
+                    subscriptionStatus: "active",
+                    planExpiresAt: null,
+                });
+            }
+        }
 
         // 9. Generate authentication token
         const token = await createToken(userId);

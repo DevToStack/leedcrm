@@ -4,6 +4,12 @@ import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
 import { getOrder } from "@/lib/ashfree";
 import { getLimitsForPlan } from "@/lib/planConstants";
+import {
+    getReferralByTenant,
+    classifyEvent,
+    advanceReferralOnBilling,
+    accrueCommission,
+} from "@/lib/affiliate";
 
 const PERIOD_DAYS = 30;
 
@@ -64,7 +70,7 @@ export async function POST(req) {
             return NextResponse.json({ success: true, alreadyProcessed: true });
         }
 
-        // Pause previous active subscription (do NOT cancel)
+        // Pause previous active subscription
         await conn.execute(
             `UPDATE subscriptions SET status = 'paused'
              WHERE tenant_id = ? AND status = 'active'`,
@@ -73,8 +79,9 @@ export async function POST(req) {
 
         // Snapshot limits from plan config
         const limits = getLimitsForPlan(orderRow.plan);
-        const d = new Date();
-        d.setDate(d.getDate() + PERIOD_DAYS);
+        const expiresAt = new Date();
+        expiresAt.setDate(expiresAt.getDate() + PERIOD_DAYS);
+        const expiresSql = expiresAt.toISOString().slice(0, 19).replace("T", " ");
         const startSql = new Date().toISOString().slice(0, 19).replace("T", " ");
 
         await conn.execute(
@@ -88,22 +95,43 @@ export async function POST(req) {
                      0, 0, 0, 0,
                      ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
             [
-                user.tenant_id,
-                orderRow.plan,
-                d,
-                limits.maxLeads,
-                limits.maxPipelines,
-                limits.maxAgents,
-                limits.maxUsers,
-                startSql,
-                startSql,
+                user.tenant_id, orderRow.plan, expiresSql, limits.maxLeads,
+                limits.maxPipelines, limits.maxAgents, limits.maxUsers,
+                startSql, startSql,
             ]
         );
 
         await conn.execute("UPDATE tenants SET plan = ? WHERE id = ?", [
-            orderRow.plan,
-            user.tenant_id,
+            orderRow.plan, user.tenant_id,
         ]);
+
+        // ── Affiliate: detect referral, classify event, accrue commission ──
+        const referral = await getReferralByTenant(conn, user.tenant_id);
+        if (referral) {
+            const eventType = classifyEvent(referral, orderRow.plan);
+
+            if (eventType) {
+                const billingPeriod = new Date().toISOString().slice(0, 7); // 'YYYY-MM'
+
+                await advanceReferralOnBilling(conn, {
+                    referral,
+                    plan: orderRow.plan,
+                    subscriptionStatus: "active",
+                    planExpiresAt: expiresSql,
+                    eventType,
+                });
+
+                await accrueCommission(conn, {
+                    referralId: referral.id,
+                    affiliateId: referral.affiliate_id,
+                    billingPeriod,
+                    eventType,
+                    plan: orderRow.plan,
+                    amount: Number(orderRow.amount),
+                    currency: "INR", // or "USD" — match your Ashfree currency
+                });
+            }
+        }
 
         await conn.commit();
         return NextResponse.json({ success: true, plan: orderRow.plan });

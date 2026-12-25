@@ -3,9 +3,14 @@ import { NextResponse } from "next/server";
 import crypto from "crypto";
 import db from "@/lib/db";
 import { getCurrentUser } from "@/lib/auth";
-import { PLAN_ORDER, PLAN_PRICES } from "@/lib/planConstants";
-import { getLimitsForPlan } from "@/lib/planConstants";
+import { PLAN_ORDER, PLAN_PRICES, getLimitsForPlan } from "@/lib/planConstants";
 import { createOrder } from "@/lib/ashfree";
+import {
+    getReferralByTenant,
+    classifyEvent,
+    advanceReferralOnBilling,
+    accrueCommission,
+} from "@/lib/affiliate";
 
 export async function POST(req) {
     const user = await getCurrentUser();
@@ -34,7 +39,7 @@ export async function POST(req) {
 
     const amount = PLAN_PRICES[plan];
 
-    // Free plan: switch directly (no payment)
+    // ── Free plan: switch directly (no payment) ──
     if (plan === "free" || amount === 0) {
         try {
             const limits = getLimitsForPlan(plan);
@@ -42,14 +47,12 @@ export async function POST(req) {
             const startSql = cycleStart.toISOString().slice(0, 19).replace("T", " ");
 
             await db.transaction(async (conn) => {
-                // Pause previous active subscription (do NOT cancel)
                 await conn.execute(
                     `UPDATE subscriptions SET status = 'paused'
                      WHERE tenant_id = ? AND status = 'active'`,
                     [user.tenant_id]
                 );
 
-                // Insert new active subscription WITH snapshot of all limits
                 await conn.execute(
                     `INSERT INTO subscriptions
                        (tenant_id, plan, status, expires_at, monthly_limit,
@@ -61,14 +64,9 @@ export async function POST(req) {
                              0, 0, 0, 0,
                              ?, DATE_ADD(?, INTERVAL 1 MONTH))`,
                     [
-                        user.tenant_id,
-                        plan,
-                        limits.maxLeads,
-                        limits.maxPipelines,   // null = unlimited
-                        limits.maxAgents,
-                        limits.maxUsers,
-                        startSql,
-                        startSql,
+                        user.tenant_id, plan, limits.maxLeads,
+                        limits.maxPipelines, limits.maxAgents, limits.maxUsers,
+                        startSql, startSql,
                     ]
                 );
 
@@ -76,6 +74,37 @@ export async function POST(req) {
                     "UPDATE tenants SET plan = ? WHERE id = ?",
                     [plan, user.tenant_id]
                 );
+
+                // ── Affiliate: free plans earn nothing, but we keep the
+                //    lead stage in sync (e.g. churn → free downgrade). ──
+                const referral = await getReferralByTenant(conn, user.tenant_id);
+                if (referral) {
+                    const eventType = classifyEvent(referral, plan);
+                    // Free plan → no commission. Only advance stage if it
+                    // actually represents a downgrade to free.
+                    if (eventType === null && referral.current_plan && referral.current_plan !== "free") {
+                        await conn.execute(
+                            `UPDATE affiliate_leads
+                             SET stage_key = 'churned', plan = 'free',
+                                 subscription_status = 'active', plan_expires_at = NULL
+                             WHERE referral_id = ?`,
+                            [referral.id]
+                        );
+                        await conn.execute(
+                            `UPDATE affiliate_referrals
+                             SET current_plan = 'free', subscription_status = 'active',
+                                 plan_expires_at = NULL, status = 'churned'
+                             WHERE id = ?`,
+                            [referral.id]
+                        );
+                        await conn.execute(
+                            `UPDATE affiliates
+                             SET total_active_refs = GREATEST(total_active_refs - 1, 0)
+                             WHERE id = ?`,
+                            [referral.affiliate_id]
+                        );
+                    }
+                }
             });
 
             return NextResponse.json({ success: true, plan, requiresPayment: false });
@@ -85,7 +114,7 @@ export async function POST(req) {
         }
     }
 
-    // Paid plan: create Ashfree order
+    // ── Paid plan: create Ashfree order (unchanged) ──
     try {
         const orderId = `ord_${user.tenant_id}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
 
