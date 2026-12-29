@@ -3,8 +3,10 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import PageHeader from "@/components/PageHeader";
-import AffiliateSwitch from "@/components/affiliate/AffiliateSwitch";
 import AffiliateDashboard from "@/components/affiliate/AffiliateDashboard";
+import { useAffiliateMode } from "@/hooks/useAffiliateMode";
+// If you have UserContext wired, uncomment:
+// import { useUser } from "@/lib/UserContext";
 import {
     Users,
     Target,
@@ -78,20 +80,57 @@ export default function DashboardHome() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
-    // ── Affiliate mode state ──
-    const [affiliateMode, setAffiliateMode] = useState(false);
-    const [isAffiliate, setIsAffiliate] = useState(null); // null = checking
+    // ── User id for the affiliate-mode hook ──
+    // Option A: from UserContext (requires UserProvider in DashboardChrome)
+    // const { user } = useUser();
+    // const userId = user?.id ?? null;
 
-    // Detect affiliate status once so the switch can be shown/hidden
+    // Option B: fetch /api/auth/me once (works without context)
+    const [userId, setUserId] = useState(null);
     useEffect(() => {
         let cancelled = false;
         (async () => {
             try {
-                const res = await fetch("/api/affiliate/me", {
-                    cache: "no-store",
-                });
+                const res = await fetch("/api/auth/me", { cache: "no-store" });
                 const json = await res.json();
-                if (!cancelled) setIsAffiliate(Boolean(json?.isAffiliate));
+                if (!cancelled && json.success) {
+                    setUserId(json.user?.id ?? null);
+                }
+            } catch {
+                /* ignore */
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
+
+    // ── Persistent affiliate mode (shared with Settings via localStorage) ──
+    // Must be called before any early return (Rules of Hooks).
+    const {
+        enabled: affiliateMode,
+        ready: affiliateReady,
+        setEnabled: setAffiliateMode,
+    } = useAffiliateMode(userId);
+
+    // null = checking, true = affiliate, false = not an affiliate
+    const [isAffiliate, setIsAffiliate] = useState(null);
+
+    // Lightweight identity check via /api/affiliate/me
+    // Only used to decide whether to show the affiliate dashboard.
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch("/api/affiliate/me", { cache: "no-store" });
+                const json = await res.json();
+                if (!cancelled) {
+                    const flag = Boolean(json?.isAffiliate ?? json?.affiliate);
+                    setIsAffiliate(flag);
+                    // If the user is not (or no longer) an affiliate,
+                    // turn affiliate mode off so we don't render a broken view.
+                    if (!flag) setAffiliateMode(false);
+                }
             } catch {
                 if (!cancelled) setIsAffiliate(false);
             }
@@ -99,7 +138,7 @@ export default function DashboardHome() {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [setAffiliateMode]);
 
     const load = useCallback(async () => {
         try {
@@ -121,18 +160,15 @@ export default function DashboardHome() {
     }, [load]);
 
     // ── Affiliate view takes over completely ──
-    if (affiliateMode && isAffiliate) {
+    // Only when both the persisted flag and the affiliate identity are resolved
+    // and true. affiliateReady guards against SSR hydration flicker.
+    if (affiliateReady && affiliateMode && isAffiliate) {
         return (
             <div className="space-y-6">
                 <PageHeader
                     title="Affiliate"
                     description="Referrals, earnings, and your referral pipeline."
-                    action={
-                        <AffiliateSwitch
-                            active={affiliateMode}
-                            onToggle={() => setAffiliateMode(false)}
-                        />
-                    }
+                    
                 />
                 <AffiliateDashboard />
             </div>
@@ -171,12 +207,6 @@ export default function DashboardHome() {
                 description="Your pipeline at a glance — leads, value, and momentum."
                 action={
                     <div className="flex items-center gap-2">
-                        {isAffiliate && (
-                            <AffiliateSwitch
-                                active={affiliateMode}
-                                onToggle={() => setAffiliateMode(true)}
-                            />
-                        )}
                         <button
                             onClick={load}
                             disabled={loading}
@@ -184,7 +214,8 @@ export default function DashboardHome() {
                             className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
                         >
                             <RefreshCw
-                                className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
+                                className={`h-4 w-4 ${loading ? "animate-spin" : ""
+                                    }`}
                             />
                             <span className="hidden sm:inline">Refresh</span>
                         </button>
@@ -250,9 +281,8 @@ export default function DashboardHome() {
                 />
             </div>
 
-            {/* ── Funnel + Status breakdown ── */}
+            {/* ── Funnel + Top agents ── */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-                {/* Funnel */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)] lg:col-span-2">
                     <div className="mb-4 flex items-center justify-between">
                         <div className="flex items-center gap-2">
@@ -278,7 +308,6 @@ export default function DashboardHome() {
                     <Funnel stages={funnel} total={total} />
                 </section>
 
-                {/* Status breakdown + top agents */}
                 <section className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)] lg:col-span-3">
                     <div className="mb-4 flex items-center justify-between">
                         <div className="flex items-center gap-2">
@@ -362,7 +391,7 @@ export default function DashboardHome() {
 }
 
 /* ──────────────────────────────────────────────────────────────
-   KPI card — with subtle accent bar + delta badge
+   KPI card
    ────────────────────────────────────────────────────────────── */
 const ACCENTS = {
     indigo: { bg: "bg-indigo-50", icon: "text-indigo-600", ring: "ring-indigo-100", bar: "bg-indigo-500" },
@@ -384,8 +413,8 @@ function KpiCard({ label, value, icon: Icon, accent = "indigo", sub, delta }) {
                 {delta && (
                     <span
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${delta.tone === "up"
-                            ? "bg-emerald-50 text-emerald-700"
-                            : "bg-amber-50 text-amber-700"
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-amber-50 text-amber-700"
                             }`}
                     >
                         {delta.tone === "up" ? (
@@ -503,13 +532,14 @@ function TopAgents({ agents }) {
                     .slice(0, 2)
                     .toUpperCase();
                 const isTop = idx === 0 && wv > 0;
-                const medalTone = idx === 0
-                    ? "bg-amber-50 text-amber-700 ring-amber-200"
-                    : idx === 1
-                        ? "bg-slate-50 text-slate-600 ring-slate-200"
-                        : idx === 2
-                            ? "bg-orange-50 text-orange-700 ring-orange-200"
-                            : "bg-slate-50 text-slate-500 ring-slate-200";
+                const medalTone =
+                    idx === 0
+                        ? "bg-amber-50 text-amber-700 ring-amber-200"
+                        : idx === 1
+                            ? "bg-slate-50 text-slate-600 ring-slate-200"
+                            : idx === 2
+                                ? "bg-orange-50 text-orange-700 ring-orange-200"
+                                : "bg-slate-50 text-slate-500 ring-slate-200";
 
                 return (
                     <li key={agent.name} className="flex items-center gap-3">
@@ -535,7 +565,9 @@ function TopAgents({ agents }) {
                                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-100">
                                     <div
                                         className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-500"
-                                        style={{ width: `${Math.max(pct, wv > 0 ? 4 : 0)}%` }}
+                                        style={{
+                                            width: `${Math.max(pct, wv > 0 ? 4 : 0)}%`,
+                                        }}
                                     />
                                 </div>
                                 <span className="shrink-0 text-[11px] font-medium tabular-nums text-slate-600">
@@ -591,10 +623,7 @@ function ActivityList({ items }) {
                     .toUpperCase();
 
                 return (
-                    <li
-                        key={a.id}
-                        className="flex gap-3 py-3 first:pt-0 last:pb-0"
-                    >
+                    <li key={a.id} className="flex gap-3 py-3 first:pt-0 last:pb-0">
                         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-[10px] font-semibold text-white">
                             {initials}
                         </div>
@@ -677,17 +706,17 @@ function TaskList({ tasks }) {
                         <div className="relative">
                             <span
                                 className={`block h-2 w-2 shrink-0 rounded-full ${overdue
-                                    ? "bg-rose-500"
-                                    : dueToday
-                                        ? "bg-amber-500"
-                                        : "bg-slate-300"
+                                        ? "bg-rose-500"
+                                        : dueToday
+                                            ? "bg-amber-500"
+                                            : "bg-slate-300"
                                     }`}
                             />
                             {isUrgent && (
                                 <span
                                     className={`absolute -inset-1 rounded-full ${overdue
-                                        ? "bg-rose-500/20"
-                                        : "bg-amber-500/20"
+                                            ? "bg-rose-500/20"
+                                            : "bg-amber-500/20"
                                         }`}
                                 />
                             )}
@@ -705,17 +734,20 @@ function TaskList({ tasks }) {
                         </div>
                         <span
                             className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${overdue
-                                ? "bg-rose-50 text-rose-700 ring-rose-200"
-                                : dueToday
-                                    ? "bg-amber-50 text-amber-700 ring-amber-200"
-                                    : "bg-slate-50 text-slate-600 ring-slate-200"
+                                    ? "bg-rose-50 text-rose-700 ring-rose-200"
+                                    : dueToday
+                                        ? "bg-amber-50 text-amber-700 ring-amber-200"
+                                        : "bg-slate-50 text-slate-600 ring-slate-200"
                                 }`}
                         >
                             {due
                                 ? overdue
                                     ? `Overdue · ${due.toLocaleDateString()}`
                                     : dueToday
-                                        ? `Today · ${due.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                        ? `Today · ${due.toLocaleTimeString([], {
+                                            hour: "2-digit",
+                                            minute: "2-digit",
+                                        })}`
                                         : due.toLocaleDateString()
                                 : "No due date"}
                         </span>

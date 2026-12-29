@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import Link from "next/link";
 import {
     Users,
@@ -12,6 +12,7 @@ import {
     Share2,
     Wallet,
     Activity,
+    AlertTriangle,
 } from "lucide-react";
 
 import AffiliateKpiCard from "./AffiliateKpiCard";
@@ -24,6 +25,7 @@ const INR = new Intl.NumberFormat("en-IN", {
     maximumFractionDigits: 0,
 });
 const fmt = (v) => INR.format(Number.isFinite(Number(v)) ? Number(v) : 0);
+const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
 export default function AffiliateDashboard() {
     const [data, setData] = useState(null);
@@ -31,37 +33,99 @@ export default function AffiliateDashboard() {
     const [error, setError] = useState("");
     const [copied, setCopied] = useState(false);
 
-    const load = useCallback(async () => {
+    const load = useCallback(async (signal) => {
         try {
             setLoading(true);
             setError("");
-            const res = await fetch("/api/affiliate/me", { cache: "no-store" });
+            const res = await fetch("/api/affiliate/dashboard", {
+                cache: "no-store",
+                signal,
+            });
             const json = await res.json();
             if (!json.success) throw new Error(json.message || "Failed to load");
             setData(json);
         } catch (e) {
+            if (e?.name === "AbortError") return;
             setError(e.message || "Failed to load affiliate data");
         } finally {
-            setLoading(false);
+            // Don't flip loading off if the request was aborted mid-flight;
+            // otherwise a cancelled first load leaves us at data=null, loading=false.
+            if (!signal?.aborted) setLoading(false);
         }
     }, []);
 
     useEffect(() => {
-        load();
+        const ac = new AbortController();
+        load(ac.signal);
+        return () => ac.abort();
     }, [load]);
 
+    // Build the referral link only on the client (avoids SSR/hydration mismatch)
+    const referralLink = useMemo(() => {
+        const code = data?.affiliate?.referralCode;
+        if (!code) return "";
+        const origin =
+            typeof window !== "undefined" ? window.location.origin : "";
+        return `${origin}/api/affiliate/track?ref=${code}`;
+    }, [data?.affiliate?.referralCode]);
+
+    const copyLink = async () => {
+        try {
+            await navigator.clipboard.writeText(referralLink);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1800);
+        } catch {
+            /* ignore */
+        }
+    };
+
+    /* ── 1. First load skeleton ── */
     if (loading && !data) return <AffiliateSkeleton />;
+
+    /* ── 2. Error state ── */
     if (error) {
         return (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-                {error}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4" />
+                    <span>{error}</span>
+                </div>
+                <button
+                    onClick={() => load()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-2.5 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                >
+                    <RefreshCw className="h-3.5 w-3.5" /> Retry
+                </button>
             </div>
         );
     }
-    if (!data?.isAffiliate) {
+
+    /* ── 3. No data at all (shouldn't normally happen, but don't lie) ── */
+    if (!data) {
         return (
-            <div className="rounded-2xl border border-slate-200/70 bg-white p-8 text-center">
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-10 text-center shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
                 <p className="text-sm font-medium text-slate-700">
+                    No affiliate data available.
+                </p>
+                <button
+                    onClick={() => load()}
+                    className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                    <RefreshCw className="h-3.5 w-3.5" /> Reload
+                </button>
+            </div>
+        );
+    }
+
+    /* ── 4. Explicitly not enrolled ── */
+    const enrolled = data.isAffiliate ?? Boolean(data.affiliate);
+    if (!enrolled) {
+        return (
+            <div className="rounded-2xl border border-slate-200/70 bg-white p-10 text-center shadow-[0_1px_0_0_rgba(15,23,42,0.03),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 ring-1 ring-indigo-100">
+                    <Share2 className="h-5 w-5 text-indigo-600" />
+                </div>
+                <p className="mt-3 text-sm font-medium text-slate-900">
                     You&apos;re not enrolled in the affiliate program yet.
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
@@ -78,49 +142,26 @@ export default function AffiliateDashboard() {
         );
     }
 
+    /* ── 5. Enrolled — render dashboard ── */
     const a = data.affiliate;
     const monthly = data.monthly || [];
-    const referralLink =
-        typeof window !== "undefined"
-            ? `${window.location.origin}/api/affiliate/track?ref=${a.referralCode}`
-            : `/api/affiliate/track?ref=${a.referralCode}`;
+    const commissions = data.commissions || {};
+    const payouts = data.payouts || {};
 
-    const copyLink = async () => {
-        try {
-            await navigator.clipboard.writeText(referralLink);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1800);
-        } catch {
-            /* ignore */
-        }
-    };
+    const totalReferrals = num(a.totalReferrals);
+    const totalActiveRefs = num(a.totalActiveRefs);
+    const commissionRate = num(a.commissionRate);
+    const totalEarned = num(a.totalEarned);
+    const totalPaid = num(a.totalPaid);
+    const pendingCommission = num(commissions.pending);
+    const approvedCommission = num(commissions.approved);
+    const paidOut = num(payouts.paid);
 
-    const maxMonth = Math.max(1, ...monthly.map((m) => Number(m.amount) || 0));
+    const availableToPayout = Math.max(0, approvedCommission - paidOut);
+    const maxMonth = Math.max(1, ...monthly.map((m) => num(m.amount)));
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                    <h1 className="text-xl font-bold tracking-tight text-slate-900">
-                        Affiliate overview
-                    </h1>
-                    <p className="mt-1 text-sm text-slate-500">
-                        Track your referrals, earnings, and expiring accounts.
-                    </p>
-                </div>
-                <button
-                    onClick={load}
-                    disabled={loading}
-                    className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                >
-                    <RefreshCw
-                        className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
-                    />
-                    Refresh
-                </button>
-            </div>
-
             {/* Referral link box */}
             <div className="rounded-2xl border border-slate-200/70 bg-gradient-to-br from-indigo-50 to-violet-50 p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -140,23 +181,37 @@ export default function AffiliateDashboard() {
                             </p>
                         </div>
                     </div>
-                    <button
-                        onClick={copyLink}
-                        className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800"
-                    >
-                        {copied ? (
-                            <>
-                                <Check className="h-3.5 w-3.5" /> Copied
-                            </>
-                        ) : (
-                            <>
-                                <Copy className="h-3.5 w-3.5" /> Copy link
-                            </>
-                        )}
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            onClick={() => load()}
+                            disabled={loading}
+                            aria-label="Refresh"
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                            <RefreshCw
+                                className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""
+                                    }`}
+                            />
+                            <span className="hidden sm:inline">Refresh</span>
+                        </button>
+                        <button
+                            onClick={copyLink}
+                            className="inline-flex h-9 items-center gap-2 rounded-lg bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800"
+                        >
+                            {copied ? (
+                                <>
+                                    <Check className="h-3.5 w-3.5" /> Copied
+                                </>
+                            ) : (
+                                <>
+                                    <Copy className="h-3.5 w-3.5" /> Copy link
+                                </>
+                            )}
+                        </button>
+                    </div>
                 </div>
                 <p className="mt-3 break-all rounded-lg bg-white/70 px-3 py-2 font-mono text-xs text-slate-700 ring-1 ring-white">
-                    {referralLink}
+                    {referralLink || "—"}
                 </p>
             </div>
 
@@ -164,36 +219,31 @@ export default function AffiliateDashboard() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 <AffiliateKpiCard
                     label="Total referrals"
-                    value={a.totalReferrals.toLocaleString()}
+                    value={totalReferrals.toLocaleString()}
                     icon={Users}
                     accent="indigo"
-                    sub={`${a.totalActiveRefs} active`}
+                    sub={`${totalActiveRefs} active`}
                 />
                 <AffiliateKpiCard
                     label="Commission rate"
-                    value={`${a.commissionRate}%`}
+                    value={`${commissionRate}%`}
                     icon={TrendingUp}
                     accent="violet"
                     sub="Per billing cycle"
                 />
                 <AffiliateKpiCard
                     label="Total earned"
-                    value={fmt(a.totalEarned)}
+                    value={fmt(totalEarned)}
                     icon={DollarSign}
                     accent="emerald"
-                    sub={`${fmt(data.commissions.pending)} pending`}
+                    sub={`${fmt(pendingCommission)} pending`}
                 />
                 <AffiliateKpiCard
                     label="Available to pay out"
-                    value={fmt(
-                        Math.max(
-                            0,
-                            data.commissions.approved - data.payouts.paid
-                        )
-                    )}
+                    value={fmt(availableToPayout)}
                     icon={Wallet}
                     accent="amber"
-                    sub={`${fmt(a.totalPaid)} paid out`}
+                    sub={`${fmt(totalPaid)} paid out`}
                 />
             </div>
 
@@ -206,7 +256,7 @@ export default function AffiliateDashboard() {
                         </div>
                         <div>
                             <h2 className="text-sm font-semibold text-slate-900">
-                                {a.pipelineName}
+                                {a.pipelineName || "My Referrals"}
                             </h2>
                             <p className="text-xs text-slate-500">
                                 Referrals by lifecycle stage
@@ -238,7 +288,7 @@ export default function AffiliateDashboard() {
                     ) : (
                         <ul className="mt-4 space-y-3">
                             {monthly.map((m) => {
-                                const amt = Number(m.amount) || 0;
+                                const amt = num(m.amount);
                                 const pct = (amt / maxMonth) * 100;
                                 return (
                                     <li key={m.month}>
@@ -285,7 +335,8 @@ export default function AffiliateDashboard() {
                             View all
                         </Link>
                     </div>
-                    <AffiliateReferralsList referrals={data.referrals} />
+                    {/* pass stages for real colors */}
+                    <AffiliateReferralsList referrals={data.referrals} stages={data.stages} />
                 </section>
             </div>
         </div>
@@ -295,20 +346,26 @@ export default function AffiliateDashboard() {
 function AffiliateSkeleton() {
     return (
         <div className="space-y-6">
-            <div className="h-20 animate-pulse rounded-2xl bg-slate-100" />
-            <div className="h-32 animate-pulse rounded-2xl bg-indigo-50" />
+            {/* Referral link skeleton */}
+            <div className="h-32 animate-pulse rounded-2xl border border-slate-200/70 bg-white" />
+
+            {/* KPI strip skeleton */}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {Array.from({ length: 4 }).map((_, i) => (
                     <div
                         key={i}
-                        className="h-32 animate-pulse rounded-2xl bg-white"
+                        className="h-36 animate-pulse rounded-2xl border border-slate-200/70 bg-white"
                     />
                 ))}
             </div>
-            <div className="h-40 animate-pulse rounded-2xl bg-white" />
+
+            {/* Pipeline skeleton */}
+            <div className="h-56 animate-pulse rounded-2xl border border-slate-200/70 bg-white" />
+
+            {/* Monthly + referrals skeleton */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
-                <div className="h-64 animate-pulse rounded-2xl bg-white lg:col-span-2" />
-                <div className="h-64 animate-pulse rounded-2xl bg-white lg:col-span-3" />
+                <div className="h-72 animate-pulse rounded-2xl border border-slate-200/70 bg-white lg:col-span-2" />
+                <div className="h-72 animate-pulse rounded-2xl border border-slate-200/70 bg-white lg:col-span-3" />
             </div>
         </div>
     );

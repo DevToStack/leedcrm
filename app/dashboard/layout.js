@@ -18,6 +18,8 @@ async function DashboardShell({ children }) {
     return (
         <DashboardChrome
             user={{
+                id: user.id,
+                tenant_id: user.tenant_id,
                 name: user.name,
                 email: user.email,
                 role: user.role,

@@ -3,6 +3,8 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import PageHeader from "@/components/PageHeader";
+import AffiliateSwitch from "@/components/affiliate/AffiliateSwitch";
+import { useAffiliateMode } from "@/hooks/useAffiliateMode";
 import {
     Building2,
     User as UserIcon,
@@ -80,6 +82,36 @@ export default function SettingsPage() {
     const [me, setMe] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+
+    // ── Affiliate mode ──
+    // Must be called unconditionally, before any early return.
+    // me?.id is undefined until the profile loads; the hook handles that.
+    const {
+        enabled: affiliateMode,
+        ready: affiliateReady,
+        toggle: toggleAffiliateMode,
+    } = useAffiliateMode(me?.id);
+
+    // null = checking, true/false = resolved
+    const [isAffiliate, setIsAffiliate] = useState(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch("/api/affiliate/me", {
+                    cache: "no-store",
+                });
+                const json = await res.json();
+                if (!cancelled) setIsAffiliate(Boolean(json?.isAffiliate));
+            } catch {
+                if (!cancelled) setIsAffiliate(false);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
 
     // ── Change password modal ──
     const [showPw, setShowPw] = useState(false);
@@ -181,7 +213,10 @@ export default function SettingsPage() {
     if (error) {
         return (
             <div className="space-y-6">
-                <PageHeader title="Settings" description="Manage your workspace and account." />
+                <PageHeader
+                    title="Settings"
+                    description="Manage your workspace and account."
+                />
                 <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
                     <span>{error}</span>
                     <button
@@ -232,15 +267,27 @@ export default function SettingsPage() {
                 title="Settings"
                 description="Manage your workspace and account."
                 action={
-                    <button
-                        onClick={load}
-                        disabled={loading}
-                        aria-label="Refresh"
-                        className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
-                    >
-                        <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-                        <span className="hidden sm:inline">Refresh</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                        {isAffiliate && (
+                            <AffiliateSwitch
+                                active={affiliateMode}
+                                onToggle={toggleAffiliateMode}
+                                disabled={!affiliateReady}
+                            />
+                        )}
+                        <button
+                            onClick={load}
+                            disabled={loading}
+                            aria-label="Refresh"
+                            className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                        >
+                            <RefreshCw
+                                className={`h-4 w-4 ${loading ? "animate-spin" : ""
+                                    }`}
+                            />
+                            <span className="hidden sm:inline">Refresh</span>
+                        </button>
+                    </div>
                 }
             />
 
@@ -351,7 +398,11 @@ export default function SettingsPage() {
                     </div>
 
                     <dl className="space-y-4">
-                        <Field label="Full name" value={me.name || "—"} icon={UserIcon} />
+                        <Field
+                            label="Full name"
+                            value={me.name || "—"}
+                            icon={UserIcon}
+                        />
                         <Field label="Email" value={me.email} icon={Mail} />
                         <Field
                             label="Role"
@@ -483,7 +534,8 @@ export default function SettingsPage() {
             </section>
 
             <p className="text-center text-xs text-slate-400">
-                Need to change something you can&apos;t see here? Contact your workspace owner.
+                Need to change something you can&apos;t see here? Contact your
+                workspace owner.
             </p>
 
             {/* ── Change password modal ─────────────────────── */}
@@ -508,7 +560,8 @@ export default function SettingsPage() {
                                         Change password
                                     </h3>
                                     <p className="text-xs text-slate-500">
-                                        Enter your current password and choose a new one.
+                                        Enter your current password and choose a
+                                        new one.
                                     </p>
                                 </div>
                             </div>
@@ -551,7 +604,9 @@ export default function SettingsPage() {
                             <PwField
                                 label="New password"
                                 value={pwForm.next}
-                                onChange={(v) => setPwForm({ ...pwForm, next: v })}
+                                onChange={(v) =>
+                                    setPwForm({ ...pwForm, next: v })
+                                }
                                 show={showNext}
                                 onToggle={() => setShowNext((v) => !v)}
                                 autoComplete="new-password"

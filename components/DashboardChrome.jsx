@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import SidebarNav from "@/components/SidebarNav";
+import { UserProvider } from "@/hooks/UserContext";
 import LogoutButton from "@/components/LogoutButton";
 import {
     Bell,
@@ -238,21 +239,23 @@ export default function DashboardChrome({ user, children }) {
         .join(" / ");
 
     return (
-        <div className="flex min-h-screen bg-[#F7F8FB]">
-            {/* Mobile backdrop */}
-            <div
-                onClick={() => setOpen(false)}
-                className={`
+        <UserProvider user={user}>
+
+            <div className="flex min-h-screen bg-[#F7F8FB]">
+                {/* Mobile backdrop */}
+                <div
+                    onClick={() => setOpen(false)}
+                    className={`
                     fixed inset-0 z-30 bg-slate-900/60 backdrop-blur-sm
                     transition-opacity duration-200 md:hidden
                     ${open ? "opacity-100" : "pointer-events-none opacity-0"}
                 `}
-                aria-hidden="true"
-            />
+                    aria-hidden="true"
+                />
 
-            {/* Sidebar */}
-            <aside
-                className={`
+                {/* Sidebar */}
+                <aside
+                    className={`
                     fixed inset-y-0 left-0 z-40 flex h-screen w-[272px] shrink-0 flex-col
                     bg-slate-950 text-slate-300
                     border-r border-white/[0.06]
@@ -261,226 +264,228 @@ export default function DashboardChrome({ user, children }) {
                     md:sticky md:top-0 md:translate-x-0
                     ${open ? "translate-x-0" : "-translate-x-full"}
                 `}
-            >
-                {/* Brand block */}
-                <div className="relative px-5 pb-5 pt-6">
-                    <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-indigo-500/10 to-transparent" />
-                    <div className="relative flex items-center justify-between">
-                        <div className="flex min-w-0 items-center gap-3">
-                            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-sm font-bold text-white shadow-lg shadow-indigo-900/50 ring-1 ring-white/10">
-                                {initials}
-                                <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-slate-950 bg-emerald-500" />
+                >
+                    {/* Brand block */}
+                    <div className="relative px-5 pb-5 pt-6">
+                        <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-indigo-500/10 to-transparent" />
+                        <div className="relative flex items-center justify-between">
+                            <div className="flex min-w-0 items-center gap-3">
+                                <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-sm font-bold text-white shadow-lg shadow-indigo-900/50 ring-1 ring-white/10">
+                                    {initials}
+                                    <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-slate-950 bg-emerald-500" />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="truncate text-sm font-semibold leading-tight text-white">
+                                        {user.tenant_name || "Workspace"}
+                                    </p>
+                                    <span className="mt-1 inline-flex items-center rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300 ring-1 ring-inset ring-indigo-400/25">
+                                        {user.tenant_plan}
+                                    </span>
+                                </div>
                             </div>
-                            <div className="min-w-0">
-                                <p className="truncate text-sm font-semibold leading-tight text-white">
-                                    {user.tenant_name || "Workspace"}
-                                </p>
-                                <span className="mt-1 inline-flex items-center rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300 ring-1 ring-inset ring-indigo-400/25">
-                                    {user.tenant_plan}
-                                </span>
-                            </div>
+                            <button
+                                onClick={() => setOpen(false)}
+                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-white md:hidden"
+                                aria-label="Close sidebar"
+                            >
+                                <X className="h-5 w-5" />
+                            </button>
                         </div>
-                        <button
-                            onClick={() => setOpen(false)}
-                            className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-white md:hidden"
-                            aria-label="Close sidebar"
+                    </div>
+
+                    {/* Nav */}
+                    <nav className="flex-1 overflow-y-auto px-3 py-2">
+                        <p className="px-3 pb-2 pt-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">
+                            Workspace
+                        </p>
+                        <div onClick={() => setOpen(false)}>
+                            <SidebarNav />
+                        </div>
+                    </nav>
+
+                    {/* User footer */}
+                    <div className="border-t border-white/[0.06] p-3">
+                        <Link
+                            href="/dashboard/settings"
+                            className="group flex items-center gap-3 rounded-xl bg-white/[0.03] p-3 ring-1 ring-inset ring-white/[0.06] transition-colors hover:bg-white/[0.05]"
                         >
-                            <X className="h-5 w-5" />
-                        </button>
-                    </div>
-                </div>
+                            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-600 to-slate-700 text-xs font-semibold text-white ring-1 ring-white/10">
+                                {initials}
+                                <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-slate-950 bg-emerald-500" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-medium text-slate-100">
+                                    {user.name || user.email}
+                                </p>
+                                <p className="truncate text-[11px] capitalize text-slate-500">
+                                    {user.role}
+                                </p>
+                            </div>
 
-                {/* Nav */}
-                <nav className="flex-1 overflow-y-auto px-3 py-2">
-                    <p className="px-3 pb-2 pt-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">
-                        Workspace
-                    </p>
-                    <div onClick={() => setOpen(false)}>
-                        <SidebarNav />
-                    </div>
-                </nav>
-
-                {/* User footer */}
-                <div className="border-t border-white/[0.06] p-3">
-                    <Link
-                        href="/dashboard/settings"
-                        className="group flex items-center gap-3 rounded-xl bg-white/[0.03] p-3 ring-1 ring-inset ring-white/[0.06] transition-colors hover:bg-white/[0.05]"
-                    >
-                        <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-slate-600 to-slate-700 text-xs font-semibold text-white ring-1 ring-white/10">
-                            {initials}
-                            <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-slate-950 bg-emerald-500" />
+                        </Link>
+                        <div className="mt-2">
+                            <LogoutButton />
                         </div>
-                        <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-medium text-slate-100">
-                                {user.name || user.email}
-                            </p>
-                            <p className="truncate text-[11px] capitalize text-slate-500">
-                                {user.role}
-                            </p>
-                        </div>
-                        
-                    </Link>
-                    <div className="mt-2">
-                        <LogoutButton />
                     </div>
-                </div>
-            </aside>
+                </aside>
 
-            {/* Main column */}
-            <div className="flex min-w-0 flex-1 flex-col">
-                {/* Header */}
-                <header
-                    className={`
+                {/* Main column */}
+                <div className="flex min-w-0 flex-1 flex-col">
+                    {/* Header */}
+                    <header
+                        className={`
                         sticky top-0 z-20 flex h-16 items-center gap-3
                         border-b px-4 transition-all duration-200 md:px-6
                         ${scrolled
-                            ? "border-slate-200/80 bg-white/85 shadow-[0_1px_0_0_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] backdrop-blur-xl"
-                            : "border-transparent bg-[#F7F8FB]/80 backdrop-blur-xl"}
+                                ? "border-slate-200/80 bg-white/85 shadow-[0_1px_0_0_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] backdrop-blur-xl"
+                                : "border-transparent bg-[#F7F8FB]/80 backdrop-blur-xl"}
                     `}
-                >
-                    {/* Hamburger */}
-                    <button
-                        onClick={() => setOpen(true)}
-                        className="rounded-lg p-2 text-slate-600 transition-colors hover:bg-slate-100 md:hidden"
-                        aria-label="Open sidebar"
                     >
-                        <Menu className="h-5 w-5" />
-                    </button>
+                        {/* Hamburger */}
+                        <button
+                            onClick={() => setOpen(true)}
+                            className="rounded-lg p-2 text-slate-600 transition-colors hover:bg-slate-100 md:hidden"
+                            aria-label="Open sidebar"
+                        >
+                            <Menu className="h-5 w-5" />
+                        </button>
 
-                    {/* Breadcrumb */}
-                    <div className="hidden min-w-0 flex-1 items-center gap-1.5 text-sm md:flex">
-                        <span className="truncate font-medium text-slate-500">
-                            {user.tenant_name || "Workspace"}
-                        </span>
-                        {pageLabel && (
-                            <>
-                                <span className="text-slate-300">/</span>
-                                <span className="truncate font-semibold capitalize text-slate-900">
-                                    {pageLabel}
+                        {/* Breadcrumb */}
+                        <div className="hidden min-w-0 flex-1 items-center gap-1.5 text-sm md:flex">
+                            <span className="truncate font-medium text-slate-500">
+                                {user.tenant_name || "Workspace"}
+                            </span>
+                            {pageLabel && (
+                                <>
+                                    <span className="text-slate-300">/</span>
+                                    <span className="truncate font-semibold capitalize text-slate-900">
+                                        {pageLabel}
+                                    </span>
+                                </>
+                            )}
+                        </div>
+
+                        {/* Search ── FUNCTIONAL ── */}
+                        <div
+                            ref={searchRef}
+                            className="relative flex-1 max-w-md lg:max-w-sm"
+                        >
+                            <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                            <input
+                                ref={inputRef}
+                                id="global-search"
+                                type="search"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                onFocus={() => setSearchOpen(true)}
+                                onKeyDown={handleSearchKeyDown}
+                                placeholder="Search leads, tasks, people…"
+                                className="h-9 w-full rounded-lg border border-slate-200 bg-white/70 pl-9 pr-10 text-sm text-slate-700 placeholder:text-slate-400 shadow-sm outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+                            />
+                            {searchQuery ? (
+                                <button
+                                    onClick={() => {
+                                        setSearchQuery("");
+                                        setResults(null);
+                                        inputRef.current?.focus();
+                                    }}
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                                    aria-label="Clear search"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            ) : (
+                                <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 sm:flex">
+                                    <Command className="h-2.5 w-2.5" />K
+                                </kbd>
+                            )}
+
+                            {/* Search dropdown */}
+                            {searchOpen && searchQuery.trim().length >= 2 && (
+                                <div className="absolute left-0 right-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-black/5">
+                                    {searching && !results ? (
+                                        <div className="flex items-center justify-center gap-2 px-4 py-6 text-sm text-slate-500">
+                                            <Loader2 className="h-4 w-4 animate-spin" />
+                                            Searching…
+                                        </div>
+                                    ) : flatResults.length === 0 ? (
+                                        <div className="px-4 py-6 text-center">
+                                            <p className="text-sm font-medium text-slate-700">
+                                                No results for &ldquo;{searchQuery}&rdquo;
+                                            </p>
+                                            <p className="mt-1 text-xs text-slate-500">
+                                                Try searching for a lead, task, or team member.
+                                            </p>
+                                        </div>
+                                    ) : (
+                                        <SearchResults
+                                            results={results}
+                                            flatResults={flatResults}
+                                            activeIndex={activeIndex}
+                                            onHover={setActiveIndex}
+                                            onSelect={(item) => {
+                                                router.push(item.href);
+                                                setSearchOpen(false);
+                                                setSearchQuery("");
+                                                inputRef.current?.blur();
+                                            }}
+                                        />
+                                    )}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Right actions */}
+                        <div className="ml-auto flex items-center gap-1.5 md:gap-2">
+                            {/* Notifications */}
+                            <button className="group relative rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700">
+                                <Bell className="h-5 w-5" strokeWidth={1.8} />
+                                <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-[#F7F8FB]">
+                                    3
                                 </span>
-                            </>
-                        )}
-                    </div>
-
-                    {/* Search ── FUNCTIONAL ── */}
-                    <div
-                        ref={searchRef}
-                        className="relative flex-1 max-w-md lg:max-w-sm"
-                    >
-                        <Search className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                        <input
-                            ref={inputRef}
-                            id="global-search"
-                            type="search"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            onFocus={() => setSearchOpen(true)}
-                            onKeyDown={handleSearchKeyDown}
-                            placeholder="Search leads, tasks, people…"
-                            className="h-9 w-full rounded-lg border border-slate-200 bg-white/70 pl-9 pr-10 text-sm text-slate-700 placeholder:text-slate-400 shadow-sm outline-none transition-all focus:border-indigo-300 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
-                        />
-                        {searchQuery ? (
-                            <button
-                                onClick={() => {
-                                    setSearchQuery("");
-                                    setResults(null);
-                                    inputRef.current?.focus();
-                                }}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                                aria-label="Clear search"
-                            >
-                                <X className="h-3.5 w-3.5" />
+                                <span className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white shadow-lg group-hover:block">
+                                    Notifications
+                                </span>
                             </button>
-                        ) : (
-                            <kbd className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 sm:flex">
-                                <Command className="h-2.5 w-2.5" />K
-                            </kbd>
-                        )}
 
-                        {/* Search dropdown */}
-                        {searchOpen && searchQuery.trim().length >= 2 && (
-                            <div className="absolute left-0 right-0 top-full z-50 mt-1.5 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl ring-1 ring-black/5">
-                                {searching && !results ? (
-                                    <div className="flex items-center justify-center gap-2 px-4 py-6 text-sm text-slate-500">
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                        Searching…
+                            <div className="h-6 w-px bg-slate-200" />
+
+                            {/* Profile dropdown ── FUNCTIONAL ── */}
+                            <div className="relative" ref={profileRef}>
+                                <button
+                                    onClick={() => setProfileOpen((v) => !v)}
+                                    aria-haspopup="menu"
+                                    aria-expanded={profileOpen}
+                                    className="group flex items-center gap-2 rounded-lg p-1 pr-2 transition-colors hover:bg-slate-100"
+                                >
+                                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-[11px] font-semibold text-white shadow-sm ring-2 ring-white">
+                                        {initials}
                                     </div>
-                                ) : flatResults.length === 0 ? (
-                                    <div className="px-4 py-6 text-center">
-                                        <p className="text-sm font-medium text-slate-700">
-                                            No results for &ldquo;{searchQuery}&rdquo;
-                                        </p>
-                                        <p className="mt-1 text-xs text-slate-500">
-                                            Try searching for a lead, task, or team member.
-                                        </p>
-                                    </div>
-                                ) : (
-                                    <SearchResults
-                                        results={results}
-                                        flatResults={flatResults}
-                                        activeIndex={activeIndex}
-                                        onHover={setActiveIndex}
-                                        onSelect={(item) => {
-                                            router.push(item.href);
-                                            setSearchOpen(false);
-                                            setSearchQuery("");
-                                            inputRef.current?.blur();
-                                        }}
+                                    <ChevronDown
+                                        className={`h-4 w-4 text-slate-400 transition-transform ${profileOpen ? "rotate-180" : "group-hover:translate-y-0.5"
+                                            }`}
+                                    />
+                                </button>
+
+                                {profileOpen && (
+                                    <ProfileMenu
+                                        user={user}
+                                        initials={initials}
+                                        onClose={() => setProfileOpen(false)}
                                     />
                                 )}
                             </div>
-                        )}
-                    </div>
-
-                    {/* Right actions */}
-                    <div className="ml-auto flex items-center gap-1.5 md:gap-2">
-                        {/* Notifications */}
-                        <button className="group relative rounded-lg p-2 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700">
-                            <Bell className="h-5 w-5" strokeWidth={1.8} />
-                            <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white ring-2 ring-[#F7F8FB]">
-                                3
-                            </span>
-                            <span className="pointer-events-none absolute right-0 top-full z-50 mt-1 hidden whitespace-nowrap rounded-md bg-slate-900 px-2 py-1 text-[11px] text-white shadow-lg group-hover:block">
-                                Notifications
-                            </span>
-                        </button>
-
-                        <div className="h-6 w-px bg-slate-200" />
-
-                        {/* Profile dropdown ── FUNCTIONAL ── */}
-                        <div className="relative" ref={profileRef}>
-                            <button
-                                onClick={() => setProfileOpen((v) => !v)}
-                                aria-haspopup="menu"
-                                aria-expanded={profileOpen}
-                                className="group flex items-center gap-2 rounded-lg p-1 pr-2 transition-colors hover:bg-slate-100"
-                            >
-                                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-[11px] font-semibold text-white shadow-sm ring-2 ring-white">
-                                    {initials}
-                                </div>
-                                <ChevronDown
-                                    className={`h-4 w-4 text-slate-400 transition-transform ${profileOpen ? "rotate-180" : "group-hover:translate-y-0.5"
-                                        }`}
-                                />
-                            </button>
-
-                            {profileOpen && (
-                                <ProfileMenu
-                                    user={user}
-                                    initials={initials}
-                                    onClose={() => setProfileOpen(false)}
-                                />
-                            )}
                         </div>
-                    </div>
-                </header>
+                    </header>
 
-                {/* Page content */}
-                <main className="flex-1 overflow-x-hidden p-4 md:p-6 lg:p-8">
-                    <div className="mx-auto max-w-7xl"><ToastProvider>{children}</ToastProvider></div>
-                </main>
+                    {/* Page content */}
+                    <main className="flex-1 overflow-x-hidden p-4 md:p-6 lg:p-8">
+                        <div className="mx-auto max-w-7xl"><ToastProvider>{children}</ToastProvider></div>
+                    </main>
+                </div>
             </div>
-        </div>
+        </UserProvider>
+
     );
 }
 
