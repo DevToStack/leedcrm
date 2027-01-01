@@ -3,10 +3,6 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import PageHeader from "@/components/PageHeader";
-import AffiliateDashboard from "@/components/affiliate/AffiliateDashboard";
-import { useAffiliateMode } from "@/hooks/useAffiliateMode";
-// If you have UserContext wired, uncomment:
-// import { useUser } from "@/lib/UserContext";
 import {
     Users,
     Target,
@@ -80,66 +76,6 @@ export default function DashboardHome() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
-    // ── User id for the affiliate-mode hook ──
-    // Option A: from UserContext (requires UserProvider in DashboardChrome)
-    // const { user } = useUser();
-    // const userId = user?.id ?? null;
-
-    // Option B: fetch /api/auth/me once (works without context)
-    const [userId, setUserId] = useState(null);
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            try {
-                const res = await fetch("/api/auth/me", { cache: "no-store" });
-                const json = await res.json();
-                if (!cancelled && json.success) {
-                    setUserId(json.user?.id ?? null);
-                }
-            } catch {
-                /* ignore */
-            }
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, []);
-
-    // ── Persistent affiliate mode (shared with Settings via localStorage) ──
-    // Must be called before any early return (Rules of Hooks).
-    const {
-        enabled: affiliateMode,
-        ready: affiliateReady,
-        setEnabled: setAffiliateMode,
-    } = useAffiliateMode(userId);
-
-    // null = checking, true = affiliate, false = not an affiliate
-    const [isAffiliate, setIsAffiliate] = useState(null);
-
-    // Lightweight identity check via /api/affiliate/me
-    // Only used to decide whether to show the affiliate dashboard.
-    useEffect(() => {
-        let cancelled = false;
-        (async () => {
-            try {
-                const res = await fetch("/api/affiliate/me", { cache: "no-store" });
-                const json = await res.json();
-                if (!cancelled) {
-                    const flag = Boolean(json?.isAffiliate ?? json?.affiliate);
-                    setIsAffiliate(flag);
-                    // If the user is not (or no longer) an affiliate,
-                    // turn affiliate mode off so we don't render a broken view.
-                    if (!flag) setAffiliateMode(false);
-                }
-            } catch {
-                if (!cancelled) setIsAffiliate(false);
-            }
-        })();
-        return () => {
-            cancelled = true;
-        };
-    }, [setAffiliateMode]);
-
     const load = useCallback(async () => {
         try {
             setLoading(true);
@@ -158,22 +94,6 @@ export default function DashboardHome() {
     useEffect(() => {
         load();
     }, [load]);
-
-    // ── Affiliate view takes over completely ──
-    // Only when both the persisted flag and the affiliate identity are resolved
-    // and true. affiliateReady guards against SSR hydration flicker.
-    if (affiliateReady && affiliateMode && isAffiliate) {
-        return (
-            <div className="space-y-6">
-                <PageHeader
-                    title="Affiliate"
-                    description="Referrals, earnings, and your referral pipeline."
-                    
-                />
-                <AffiliateDashboard />
-            </div>
-        );
-    }
 
     if (loading && !data) return <DashboardSkeleton />;
 
@@ -413,8 +333,8 @@ function KpiCard({ label, value, icon: Icon, accent = "indigo", sub, delta }) {
                 {delta && (
                     <span
                         className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${delta.tone === "up"
-                                ? "bg-emerald-50 text-emerald-700"
-                                : "bg-amber-50 text-amber-700"
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-amber-50 text-amber-700"
                             }`}
                     >
                         {delta.tone === "up" ? (
@@ -706,17 +626,17 @@ function TaskList({ tasks }) {
                         <div className="relative">
                             <span
                                 className={`block h-2 w-2 shrink-0 rounded-full ${overdue
-                                        ? "bg-rose-500"
-                                        : dueToday
-                                            ? "bg-amber-500"
-                                            : "bg-slate-300"
+                                    ? "bg-rose-500"
+                                    : dueToday
+                                        ? "bg-amber-500"
+                                        : "bg-slate-300"
                                     }`}
                             />
                             {isUrgent && (
                                 <span
                                     className={`absolute -inset-1 rounded-full ${overdue
-                                            ? "bg-rose-500/20"
-                                            : "bg-amber-500/20"
+                                        ? "bg-rose-500/20"
+                                        : "bg-amber-500/20"
                                         }`}
                                 />
                             )}
@@ -734,10 +654,10 @@ function TaskList({ tasks }) {
                         </div>
                         <span
                             className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${overdue
-                                    ? "bg-rose-50 text-rose-700 ring-rose-200"
-                                    : dueToday
-                                        ? "bg-amber-50 text-amber-700 ring-amber-200"
-                                        : "bg-slate-50 text-slate-600 ring-slate-200"
+                                ? "bg-rose-50 text-rose-700 ring-rose-200"
+                                : dueToday
+                                    ? "bg-amber-50 text-amber-700 ring-amber-200"
+                                    : "bg-slate-50 text-slate-600 ring-slate-200"
                                 }`}
                         >
                             {due

@@ -3,3 +3,22 @@
 body {
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* app/globals.css — append */
+@layer components {
+  .admin-input {
+    @apply bg-white/[0.03] border border-white/[0.1] rounded-lg px-3 py-2 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-white/[0.25] focus:bg-white/[0.05] transition-colors;
+  }
+
+  .admin-select {
+    @apply bg-white/[0.03] border border-white/[0.1] rounded-md px-2 py-1 text-xs text-white focus:outline-none focus:border-white/[0.25];
+  }
+
+  .admin-btn {
+    @apply px-3 py-1.5 rounded-md text-sm text-neutral-300 border border-white/[0.1] hover:bg-white/[0.06] hover:text-white transition-colors;
+  }
+
+  .admin-btn-primary {
+    @apply px-3 py-1.5 rounded-md text-sm bg-white text-black font-medium hover:bg-neutral-200 transition-colors;
+  }
+}

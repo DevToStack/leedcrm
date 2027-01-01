@@ -1,9 +1,8 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
-import SidebarNav from "@/components/SidebarNav";
 import { UserProvider } from "@/hooks/UserContext";
 import LogoutButton from "@/components/LogoutButton";
 import {
@@ -17,16 +16,15 @@ import {
     Building2,
     CreditCard,
     Users as UsersIcon,
-    Settings as SettingsIcon,
     LogOut,
     Loader2,
     ArrowRight,
     CheckSquare,
-    CheckCircle2,
-    Circle,
-    AlertCircle,
+    Check,
+    Globe,
 } from "lucide-react";
 import { ToastProvider } from "./Toast";
+import SidebarNav from "./SidebarNav";
 
 /* ──────────────────────────────────────────────────────────────
    Helpers
@@ -50,6 +48,26 @@ function useClickOutside(ref, onOutside, active) {
 }
 
 /* ──────────────────────────────────────────────────────────────
+   Workspaces
+   ────────────────────────────────────────────────────────────── */
+const WORKSPACES = [
+    {
+        key: "crm",
+        label: "CRM Workspace",
+        description: "Leads, pipeline & team",
+        href: "/dashboard",
+        icon: Building2,
+    },
+    {
+        key: "affiliate",
+        label: "Affiliate Workspace",
+        description: "Referrals & earnings",
+        href: "/dashboard/affiliate",
+        icon: Globe,
+    },
+];
+
+/* ──────────────────────────────────────────────────────────────
    Main component
    ────────────────────────────────────────────────────────────── */
 export default function DashboardChrome({ user, children }) {
@@ -57,6 +75,14 @@ export default function DashboardChrome({ user, children }) {
     const [scrolled, setScrolled] = useState(false);
     const pathname = usePathname();
     const router = useRouter();
+
+    /* ── Workspace switcher ── */
+    const [wsOpen, setWsOpen] = useState(false);
+    const wsRef = useRef(null);
+    useClickOutside(wsRef, () => setWsOpen(false), wsOpen);
+
+    const affiliateMode = pathname.startsWith("/dashboard/affiliate");
+    const currentWs = affiliateMode ? WORKSPACES[1] : WORKSPACES[0];
 
     /* ── Profile dropdown state ── */
     const [profileOpen, setProfileOpen] = useState(false);
@@ -67,7 +93,7 @@ export default function DashboardChrome({ user, children }) {
     const [searchQuery, setSearchQuery] = useState("");
     const [searchOpen, setSearchOpen] = useState(false);
     const [searching, setSearching] = useState(false);
-    const [results, setResults] = useState(null); // { leads, tasks, users }
+    const [results, setResults] = useState(null);
     const [activeIndex, setActiveIndex] = useState(-1);
     const searchRef = useRef(null);
     const inputRef = useRef(null);
@@ -265,32 +291,92 @@ export default function DashboardChrome({ user, children }) {
                     ${open ? "translate-x-0" : "-translate-x-full"}
                 `}
                 >
-                    {/* Brand block */}
+                    {/* Brand / workspace switcher */}
                     <div className="relative px-5 pb-5 pt-6">
                         <div className="pointer-events-none absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-indigo-500/10 to-transparent" />
-                        <div className="relative flex items-center justify-between">
-                            <div className="flex min-w-0 items-center gap-3">
+                        <div className="relative" ref={wsRef}>
+                            <button
+                                type="button"
+                                onClick={() => setWsOpen((v) => !v)}
+                                aria-haspopup="menu"
+                                aria-expanded={wsOpen}
+                                className="flex w-full items-center gap-3 rounded-xl bg-white/[0.03] p-2.5 text-left ring-1 ring-inset ring-white/[0.06] transition-colors hover:bg-white/[0.06]"
+                            >
                                 <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-500 text-sm font-bold text-white shadow-lg shadow-indigo-900/50 ring-1 ring-white/10">
-                                    {initials}
+                                    <currentWs.icon className="h-5 w-5" />
                                     <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-slate-950 bg-emerald-500" />
                                 </div>
-                                <div className="min-w-0">
+                                <div className="min-w-0 flex-1">
                                     <p className="truncate text-sm font-semibold leading-tight text-white">
+                                        {currentWs.label}
+                                    </p>
+                                    <p className="truncate text-[11px] text-slate-400">
                                         {user.tenant_name || "Workspace"}
                                     </p>
-                                    <span className="mt-1 inline-flex items-center rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300 ring-1 ring-inset ring-indigo-400/25">
-                                        {user.tenant_plan}
-                                    </span>
                                 </div>
-                            </div>
-                            <button
-                                onClick={() => setOpen(false)}
-                                className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-white md:hidden"
-                                aria-label="Close sidebar"
-                            >
-                                <X className="h-5 w-5" />
+                                <ChevronDown
+                                    className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${wsOpen ? "rotate-180" : ""
+                                        }`}
+                                />
                             </button>
+
+                            {wsOpen && (
+                                <div
+                                    role="menu"
+                                    className="absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-xl border border-white/[0.08] bg-slate-900 shadow-2xl ring-1 ring-black/40"
+                                >
+                                    <p className="px-3 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-slate-500">
+                                        Switch workspace
+                                    </p>
+                                    <div className="p-1">
+                                        {WORKSPACES.map((ws) => {
+                                            const Icon = ws.icon;
+                                            const active = ws.key === currentWs.key;
+                                            return (
+                                                <Link
+                                                    key={ws.key}
+                                                    href={ws.href}
+                                                    onClick={() => setWsOpen(false)}
+                                                    className={`flex items-center gap-3 rounded-lg px-2.5 py-2 transition-colors ${active
+                                                            ? "bg-indigo-500/15 text-white ring-1 ring-inset ring-indigo-500/30"
+                                                            : "text-slate-300 hover:bg-white/[0.05] hover:text-white"
+                                                        }`}
+                                                >
+                                                    <div
+                                                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${active
+                                                                ? "bg-indigo-500/20 text-indigo-300"
+                                                                : "bg-white/[0.04] text-slate-400"
+                                                            }`}
+                                                    >
+                                                        <Icon className="h-4 w-4" />
+                                                    </div>
+                                                    <div className="min-w-0 flex-1">
+                                                        <p className="truncate text-sm font-medium">
+                                                            {ws.label}
+                                                        </p>
+                                                        <p className="truncate text-[11px] text-slate-500">
+                                                            {ws.description}
+                                                        </p>
+                                                    </div>
+                                                    {active && (
+                                                        <Check className="h-4 w-4 shrink-0 text-indigo-400" />
+                                                    )}
+                                                </Link>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
                         </div>
+
+                        {/* Mobile close */}
+                        <button
+                            onClick={() => setOpen(false)}
+                            className="absolute right-3 top-6 rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/5 hover:text-white md:hidden"
+                            aria-label="Close sidebar"
+                        >
+                            <X className="h-5 w-5" />
+                        </button>
                     </div>
 
                     {/* Nav */}
@@ -321,7 +407,6 @@ export default function DashboardChrome({ user, children }) {
                                     {user.role}
                                 </p>
                             </div>
-
                         </Link>
                         <div className="mt-2">
                             <LogoutButton />
@@ -353,7 +438,7 @@ export default function DashboardChrome({ user, children }) {
                         {/* Breadcrumb */}
                         <div className="hidden min-w-0 flex-1 items-center gap-1.5 text-sm md:flex">
                             <span className="truncate font-medium text-slate-500">
-                                {user.tenant_name || "Workspace"}
+                                {currentWs.label}
                             </span>
                             {pageLabel && (
                                 <>
@@ -485,7 +570,6 @@ export default function DashboardChrome({ user, children }) {
                 </div>
             </div>
         </UserProvider>
-
     );
 }
 
